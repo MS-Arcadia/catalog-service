@@ -38,6 +38,10 @@ class GameState(StrEnum):
     REJECTED = "REJECTED"
     APPEALED = "APPEALED"
     PRICED = "PRICED"
+    # Open for pre-order: buyable before release. Requirement 1.5 asks for this, and it needs
+    # a state of its own because "on sale" and "playable" stop being the same thing — money is
+    # committed now, the entitlement is granted at release.
+    PREORDER = "PREORDER"
     PUBLISHED = "PUBLISHED"
     # Taken off sale after having been published. Existing owners keep their entitlement —
     # they paid for it — so this affects what can be *bought*, not what can be played.
@@ -69,6 +73,8 @@ REASON_ALREADY_PUBLISHED = "GAME_ALREADY_PUBLISHED"
 REASON_NOT_PUBLISHED = "GAME_NOT_PUBLISHED"
 REASON_NEGATIVE_PRICE = "PRICE_NEGATIVE"
 REASON_WITHDRAWN = "GAME_WITHDRAWN"
+REASON_RELEASE_IN_PAST = "RELEASE_DATE_IN_PAST"
+REASON_NOT_PREORDER = "GAME_NOT_IN_PREORDER"
 REASON_ALREADY_PENDING = "PROMOTION_ALREADY_PENDING"
 REASON_NO_PROMOTION = "NO_PROMOTION"
 REASON_LAST_VERSION = "LAST_VERSION_OF_PUBLISHED_GAME"
@@ -136,6 +142,9 @@ class Game:
     published_at: datetime | None = None
     withdrawn_at: datetime | None = None
     withdrawal_reason: str = ""
+    # When a pre-ordered game becomes playable. Set on opening pre-orders, and the date shown
+    # to a buyer committing money before there is anything to download.
+    release_at: datetime | None = None
     version: int = 0
 
     # --- construction ----------------------------------------------------
@@ -424,6 +433,49 @@ class Game:
 
     # --- queries used by other contexts ----------------------------------
 
+    def open_preorders(self, *, release_at: datetime, now: datetime) -> None:
+        """Let people buy the game before it is playable. Requirement 1.5.
+
+        From PRICED, not from PUBLISHED: a game already on sale has nothing to pre-order. The
+        price is required because a pre-order commits a specific amount of somebody's money —
+        holding funds against a price that might change later would be indefensible.
+
+        A release date in the past is refused. It would make every pre-order immediately
+        capturable and defeat the point of the state.
+        """
+        self._require_state(GameState.PRICED, action="open pre-orders for")
+        if self.final_price is None:
+            raise errors.failed_precondition(
+                "set a price before opening pre-orders", reason=REASON_PRICE_NOT_SET
+            )
+        if release_at <= now:
+            raise errors.invalid_argument(
+                "a release date must be in the future", reason=REASON_RELEASE_IN_PAST
+            )
+        self.state = GameState.PREORDER
+        self.release_at = release_at
+        self.updated_at = now
+
+    def release(self, *, now: datetime) -> None:
+        """Publish a pre-ordered game.
+
+        The moment pre-orders become real purchases. The order service consumes `GamePublished`
+        and captures the holds it placed, which is why this is a distinct transition rather
+        than a developer calling `publish` again.
+        """
+        self._require_state(GameState.PREORDER, action="release")
+        if self.final_price is None:
+            raise errors.failed_precondition(
+                "set a price before releasing", reason=REASON_PRICE_NOT_SET
+            )
+        self.state = GameState.PUBLISHED
+        self.published_at = now
+        self.updated_at = now
+
+    @property
+    def is_preorder(self) -> bool:
+        return self.state is GameState.PREORDER
+
     def withdraw(self, *, reason: str = "", now: datetime) -> None:
         """Take a published game off sale.
 
@@ -434,7 +486,9 @@ class Game:
         acting on a report. The domain does not distinguish: the caller has already been
         authorised, and the reason is recorded either way.
         """
-        self._require_state(GameState.PUBLISHED, action="withdraw")
+        # A pre-ordered game can be withdrawn too — a cancelled release is exactly when it is
+        # needed most, and the order service releases the holds when it sees the event.
+        self._require_state(GameState.PUBLISHED, GameState.PREORDER, action="withdraw")
         self.state = GameState.WITHDRAWN
         self.withdrawal_reason = _clean_text(reason, REVIEW_NOTE_MAX, "reason")
         self.withdrawn_at = now
@@ -517,7 +571,10 @@ class Game:
             raise errors.failed_precondition(
                 f"game {self.id} is no longer on sale", reason=REASON_WITHDRAWN
             )
-        if self.state is not GameState.PUBLISHED:
+        # PREORDER counts as on sale. It is the whole point of the state: money is committed
+        # now, and a discount that is live now applies to it — a pre-order at a launch price is
+        # what a buyer agreed to.
+        if self.state not in (GameState.PUBLISHED, GameState.PREORDER):
             raise errors.failed_precondition(
                 f"game {self.id} is not published", reason=REASON_NOT_PUBLISHED
             )

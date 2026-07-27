@@ -189,6 +189,7 @@ class GameView(BaseModel):
     discount_bps: int = 0
     withdrawn_at: datetime | None = None
     withdrawal_reason: str = ""
+    release_at: datetime | None = None
     versions: list[VersionView] = Field(default_factory=list)
     media: list[MediaView] = Field(default_factory=list)
     created_at: datetime | None = None
@@ -225,6 +226,7 @@ class GameView(BaseModel):
             discount_bps=promotion.discount_bps if promotion else 0,
             withdrawn_at=game.withdrawn_at,
             withdrawal_reason=game.withdrawal_reason,
+            release_at=game.release_at,
             versions=[
                 VersionView(
                     id=v.id,
@@ -321,6 +323,10 @@ class SaleabilityView(BaseModel):
     list_price: MoneyView | None = None
     discount_bps: int = 0
     promotion_ends_at: datetime | None = None
+    # A pre-order commits money now for an entitlement granted at release. The order service
+    # holds funds rather than debiting them when this is true.
+    preorder: bool = False
+    release_at: datetime | None = None
     already_owned: bool = False
     reason: str = ""
 
@@ -355,3 +361,11 @@ class WithdrawRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     reason: str = Field(default="", max_length=2_000)
+
+
+class OpenPreordersRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    # When the game becomes playable. Required and in the future: a pre-order commits money
+    # against a date, and without one there is nothing to commit to.
+    release_at: datetime

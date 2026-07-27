@@ -15,6 +15,7 @@ from app.application import events as ev
 from app.application.dto import (
     AppealRequest,
     GameDetailView,
+    OpenPreordersRequest,
     PriceRequest,
     PromotionDecisionRequest,
     ProposePromotionRequest,
@@ -408,6 +409,74 @@ class WorkflowService:
                     aggregate_id=game.id,
                     payload=_promotion_payload(game, promotion),
                 )
+        return GameDetailView.of(game, now=now)
+
+    # --- pre-orders -------------------------------------------------------
+
+    async def open_preorders(
+        self, *, game_id: str, developer_id: str, request: OpenPreordersRequest
+    ) -> GameDetailView:
+        """Let people buy the game before it is playable. Requirement 1.5."""
+        now = self._clock.now()
+        async with self._uow.begin() as session:
+            game = await self._load(game_id)
+            game.assert_developer(developer_id)
+            game.open_preorders(release_at=request.release_at, now=now)
+            await self._games.save(game)
+            await self._publisher.enqueue(
+                session,
+                event_type=ev.PREORDERS_OPENED,
+                aggregate_type=ev.AGGREGATE_GAME,
+                aggregate_id=game.id,
+                payload={
+                    "game_id": game.id,
+                    "developer_id": game.developer_id,
+                    "title": game.title,
+                    "final_price": game.final_price.to_wire() if game.final_price else None,
+                    "release_at": game.release_at.isoformat() if game.release_at else None,
+                },
+            )
+        return GameDetailView.of(game, now=now)
+
+    async def release(self, *, game_id: str, developer_id: str) -> GameDetailView:
+        """Release a pre-ordered game.
+
+        Publishes `GameReleased`, which the order service consumes to capture the holds it
+        placed. A distinct event from `GamePublished` so that capturing is triggered by exactly
+        one thing and a normal launch cannot set it off.
+        """
+        now = self._clock.now()
+        async with self._uow.begin() as session:
+            game = await self._load(game_id)
+            game.assert_developer(developer_id)
+            game.release(now=now)
+            await self._games.save(game)
+
+            price = game.price_for_sale(now)
+            payload = {
+                "game_id": game.id,
+                "developer_id": game.developer_id,
+                "title": game.title,
+                "final_price": game.final_price.to_wire() if game.final_price else None,
+                "effective_price": price.to_wire(),
+                "released_at": now.isoformat(),
+            }
+            await self._publisher.enqueue(
+                session,
+                event_type=ev.GAME_RELEASED,
+                aggregate_type=ev.AGGREGATE_GAME,
+                aggregate_id=game.id,
+                payload=payload,
+            )
+            # Also published, so Search and the read-models treat a release the same as any
+            # other game going on sale rather than needing to know about pre-orders.
+            await self._publisher.enqueue(
+                session,
+                event_type=ev.GAME_PUBLISHED,
+                aggregate_type=ev.AGGREGATE_GAME,
+                aggregate_id=game.id,
+                payload={**payload, "published_at": now.isoformat()},
+            )
         return GameDetailView.of(game, now=now)
 
 

@@ -42,3 +42,12 @@ PROMOTION_PROPOSED = "arcadia.catalog.v1.PromotionProposed"
 PROMOTION_APPROVED = "arcadia.catalog.v1.PromotionApproved"
 PROMOTION_REJECTED = "arcadia.catalog.v1.PromotionRejected"
 PROMOTION_CANCELLED = "arcadia.catalog.v1.PromotionCancelled"
+
+# --- pre-orders -----------------------------------------------------------
+#
+# GAME_RELEASED is what the order service waits for: it captures the holds it placed. A
+# separate event from GamePublished so a consumer can tell a launch from a pre-order release,
+# and so capturing is triggered by exactly one thing.
+
+PREORDERS_OPENED = "arcadia.catalog.v1.PreordersOpened"
+GAME_RELEASED = "arcadia.catalog.v1.GameReleased"

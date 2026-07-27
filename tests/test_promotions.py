@@ -422,3 +422,114 @@ def test_withdrawal_beats_a_live_promotion():
     with pytest.raises(errors.AppError) as caught:
         game.price_for_sale(clock.now())
     assert caught.value.reason == "GAME_WITHDRAWN"
+
+
+# --- pre-orders ---------------------------------------------------------
+#
+# Requirement 1.5. The state exists because "on sale" and "playable" stop being the same
+# thing: money is committed now, the entitlement is granted at release.
+
+
+def priced(clock: FixedClock) -> Game:
+    game = published(clock)
+    game.state = GameState.PRICED
+    game.published_at = None
+    return game
+
+
+def test_preorders_open_from_priced():
+    clock = FixedClock()
+    game = priced(clock)
+    release = clock.now() + timedelta(days=30)
+
+    game.open_preorders(release_at=release, now=clock.now())
+
+    assert game.state is GameState.PREORDER
+    assert game.release_at == release
+    assert game.is_preorder is True
+
+
+def test_a_preordered_game_is_purchasable():
+    """The whole point: buyable before it exists."""
+    clock = FixedClock()
+    game = priced(clock)
+    game.open_preorders(release_at=clock.now() + timedelta(days=30), now=clock.now())
+    assert game.price_for_sale(clock.now()) == PRICE
+
+
+def test_a_live_discount_applies_to_a_preorder():
+    """A pre-order at a launch discount is what the buyer agreed to, and the price is fixed
+    when they commit — so the discount has to be visible at that moment."""
+    clock = FixedClock()
+    game = priced(clock)
+    game.open_preorders(release_at=clock.now() + timedelta(days=30), now=clock.now())
+    promotion = proposal(clock, bps=1000)
+    game.add_promotion(promotion)
+    promotion.approve(developer_id="dev-1", now=clock.now())
+
+    assert game.price_for_sale(clock.now()) == Money(900_000, CURRENCY)
+
+
+def test_preorders_cannot_open_without_a_price():
+    """A pre-order commits a specific amount. Holding funds against a price that might still
+    change would be indefensible."""
+    clock = FixedClock()
+    game = published(clock)
+    game.state = GameState.APPROVED
+    game.final_price = None
+    with pytest.raises(errors.AppError) as caught:
+        game.open_preorders(release_at=clock.now() + timedelta(days=1), now=clock.now())
+    assert caught.value.reason in ("GAME_WRONG_STATE", "FINAL_PRICE_NOT_SET")
+
+
+def test_a_release_date_in_the_past_is_refused():
+    """It would make every pre-order immediately capturable and defeat the state."""
+    clock = FixedClock()
+    game = priced(clock)
+    with pytest.raises(errors.AppError) as caught:
+        game.open_preorders(release_at=clock.now() - timedelta(days=1), now=clock.now())
+    assert caught.value.reason == "RELEASE_DATE_IN_PAST"
+
+
+def test_a_published_game_cannot_open_preorders():
+    """A game already on sale has nothing to pre-order."""
+    clock = FixedClock()
+    game = published(clock)
+    with pytest.raises(errors.AppError) as caught:
+        game.open_preorders(release_at=clock.now() + timedelta(days=1), now=clock.now())
+    assert caught.value.reason == "GAME_WRONG_STATE"
+
+
+def test_releasing_makes_it_published():
+    clock = FixedClock()
+    game = priced(clock)
+    game.open_preorders(release_at=clock.now() + timedelta(days=30), now=clock.now())
+
+    at = clock.advance(days=30)
+    game.release(now=at)
+
+    assert game.state is GameState.PUBLISHED
+    assert game.published_at == at
+
+
+def test_only_a_preordered_game_can_be_released():
+    clock = FixedClock()
+    game = published(clock)
+    with pytest.raises(errors.AppError) as caught:
+        game.release(now=clock.now())
+    assert caught.value.reason == "GAME_WRONG_STATE"
+
+
+def test_a_preordered_game_can_be_withdrawn():
+    """A cancelled release is exactly when withdrawal is needed most. The order service
+    releases the holds when it sees the event."""
+    clock = FixedClock()
+    game = priced(clock)
+    game.open_preorders(release_at=clock.now() + timedelta(days=30), now=clock.now())
+
+    game.withdraw(reason="the release was cancelled", now=clock.now())
+
+    assert game.state is GameState.WITHDRAWN
+    with pytest.raises(errors.AppError) as caught:
+        game.price_for_sale(clock.now())
+    assert caught.value.reason == "GAME_WITHDRAWN"

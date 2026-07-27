@@ -58,6 +58,7 @@ class GameRow(Base):
     published_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     withdrawn_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     withdrawal_reason: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    release_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
     # Optimistic concurrency. Two writers who both read version 3 cannot both write
     # version 4: the second update matches no row and is retried or reported.

@@ -18,6 +18,7 @@ from app.application.dto import (
     AppealRequest,
     GameDetailView,
     GameView,
+    OpenPreordersRequest,
     Page,
     PriceRequest,
     PromotionDecisionRequest,
@@ -265,3 +266,37 @@ async def cancel_promotion(
         actor_id=caller.user_id,
         is_staff=caller.is_staff,
     )
+
+
+# --- pre-orders ---------------------------------------------------------
+
+
+@router.post(
+    "/games/{game_id}/preorders", response_model=GameDetailView, dependencies=[developer_only]
+)
+async def open_preorders(
+    service: WorkflowServiceDep,
+    caller: CallerDep,
+    game_id: str,
+    request: OpenPreordersRequest,
+) -> GameDetailView:
+    """Open pre-orders. Requirement 1.5.
+
+    From `PRICED` — a game already on sale has nothing to pre-order. The order service holds
+    the buyer's funds rather than debiting them, and captures at release.
+    """
+    return await service.open_preorders(
+        game_id=game_id, developer_id=caller.user_id, request=request
+    )
+
+
+@router.post(
+    "/games/{game_id}/release", response_model=GameDetailView, dependencies=[developer_only]
+)
+async def release(service: WorkflowServiceDep, caller: CallerDep, game_id: str) -> GameDetailView:
+    """Release a pre-ordered game.
+
+    Publishes `GameReleased`, which the order service consumes to capture every hold it placed
+    against this game — turning each pre-order into a real purchase.
+    """
+    return await service.release(game_id=game_id, developer_id=caller.user_id)

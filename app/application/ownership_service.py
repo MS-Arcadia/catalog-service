@@ -228,7 +228,7 @@ class OwnershipService:
 
         if game.state is GameState.WITHDRAWN:
             return refuse("GAME_WITHDRAWN")
-        if game.state is not GameState.PUBLISHED:
+        if game.state not in (GameState.PUBLISHED, GameState.PREORDER):
             return refuse("GAME_NOT_PUBLISHED")
         if game.final_price is None:
             return refuse("FINAL_PRICE_NOT_SET")
@@ -249,6 +249,11 @@ class OwnershipService:
             list_price=MoneyView.of(game.final_price),
             discount_bps=promotion.discount_bps if promotion else 0,
             promotion_ends_at=promotion.ends_at if promotion else None,
+            # The order service branches on this: a pre-order holds funds instead of debiting
+            # them, and captures at release. Returned here rather than inferred from the state
+            # so the order service does not have to know the catalog's state machine.
+            preorder=game.is_preorder,
+            release_at=game.release_at,
             already_owned=owned,
             reason="GAME_ALREADY_OWNED" if owned else "",
         )

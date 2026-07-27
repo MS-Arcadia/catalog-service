@@ -108,6 +108,7 @@ def _to_game(row: GameRow) -> Game:
         published_at=row.published_at,
         withdrawn_at=row.withdrawn_at,
         withdrawal_reason=row.withdrawal_reason,
+        release_at=row.release_at,
         version=row.version,
     )
 
@@ -185,6 +186,7 @@ class PostgresGameRepository:
         row.published_at = game.published_at
         row.withdrawn_at = game.withdrawn_at
         row.withdrawal_reason = game.withdrawal_reason
+        row.release_at = game.release_at
         if game.updated_at is not None:
             row.updated_at = game.updated_at
         row.version = expected + 1
@@ -269,6 +271,7 @@ class PostgresGameRepository:
             published_at=game.published_at,
             withdrawn_at=game.withdrawn_at,
             withdrawal_reason=game.withdrawal_reason,
+            release_at=game.release_at,
             version=0,
         )
         if game.created_at is not None:
