@@ -62,7 +62,7 @@ class GameService:
             # is not even submitted yet, and an event no consumer wants is noise on a
             # topic several services read.
             await session.flush()
-        return GameView.of(game)
+        return GameView.of(game, now=self._clock.now())
 
     async def update(
         self, *, game_id: str, developer_id: str, request: UpdateGameRequest
@@ -89,7 +89,7 @@ class GameService:
                     aggregate_id=game.id,
                     payload=_game_payload(game),
                 )
-        return GameView.of(game)
+        return GameView.of(game, now=self._clock.now())
 
     async def add_version(
         self, *, game_id: str, developer_id: str, request: AddVersionRequest
@@ -121,7 +121,7 @@ class GameService:
                     "state": str(game.state),
                 },
             )
-        return GameView.of(game)
+        return GameView.of(game, now=self._clock.now())
 
     async def remove_version(self, *, game_id: str, developer_id: str, version_id: str) -> GameView:
         async with self._uow.begin():
@@ -129,7 +129,7 @@ class GameService:
             game.assert_developer(developer_id)
             game.remove_version(version_id, now=self._clock.now())
             await self._games.save(game)
-        return GameView.of(game)
+        return GameView.of(game, now=self._clock.now())
 
     async def add_media(
         self, *, game_id: str, developer_id: str, request: AddMediaRequest
@@ -144,7 +144,7 @@ class GameService:
                 now=self._clock.now(),
             )
             await self._games.save(game)
-        return GameView.of(game)
+        return GameView.of(game, now=self._clock.now())
 
     async def remove_media(self, *, game_id: str, developer_id: str, media_id: str) -> GameView:
         async with self._uow.begin():
@@ -152,7 +152,7 @@ class GameService:
             game.assert_developer(developer_id)
             game.remove_media(media_id, now=self._clock.now())
             await self._games.save(game)
-        return GameView.of(game)
+        return GameView.of(game, now=self._clock.now())
 
     # --- queries ---------------------------------------------------------
     #
@@ -169,9 +169,14 @@ class GameService:
         """
         async with self._uow.read():
             game = await self._games.get(game_id)
-        if game is None or game.state is not GameState.PUBLISHED:
+        if game is None:
             raise errors.not_found(f"game {game_id} was not found")
-        return GameView.of(game)
+        # A withdrawn game is still shown. People own it, its store page is linked from
+        # libraries and reviews, and 404ing it would break those for a game that genuinely
+        # existed. It is simply not purchasable — `effective_price` and `state` say so.
+        if game.state not in (GameState.PUBLISHED, GameState.WITHDRAWN):
+            raise errors.not_found(f"game {game_id} was not found")
+        return GameView.of(game, now=self._clock.now())
 
     async def get_detail(
         self, *, game_id: str, requester_id: str, is_staff: bool
@@ -187,7 +192,7 @@ class GameService:
                 "only the developer and staff can see the review history",
                 reason="NOT_GAME_DEVELOPER",
             )
-        return GameDetailView.of(game)
+        return GameDetailView.of(game, now=self._clock.now())
 
     async def list_published(
         self, *, limit: int, offset: int, genre: str = "", search: str = ""
@@ -196,7 +201,12 @@ class GameService:
             games, total = await self._games.list_published(
                 limit=limit, offset=offset, genre=genre, search=search
             )
-        return Page(items=[GameView.of(g) for g in games], total=total, limit=limit, offset=offset)
+        return Page(
+            items=[GameView.of(g, now=self._clock.now()) for g in games],
+            total=total,
+            limit=limit,
+            offset=offset,
+        )
 
     async def list_mine(
         self, *, developer_id: str, limit: int, offset: int, state: GameState | None = None
@@ -205,12 +215,22 @@ class GameService:
             games, total = await self._games.list_for_developer(
                 developer_id, limit=limit, offset=offset, state=state
             )
-        return Page(items=[GameView.of(g) for g in games], total=total, limit=limit, offset=offset)
+        return Page(
+            items=[GameView.of(g, now=self._clock.now()) for g in games],
+            total=total,
+            limit=limit,
+            offset=offset,
+        )
 
     async def list_review_queue(self, *, limit: int, offset: int) -> Page[GameView]:
         async with self._uow.read():
             games, total = await self._games.list_for_review(limit=limit, offset=offset)
-        return Page(items=[GameView.of(g) for g in games], total=total, limit=limit, offset=offset)
+        return Page(
+            items=[GameView.of(g, now=self._clock.now()) for g in games],
+            total=total,
+            limit=limit,
+            offset=offset,
+        )
 
     # --- internals -------------------------------------------------------
 

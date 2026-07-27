@@ -56,6 +56,8 @@ class GameRow(Base):
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )
     published_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    withdrawn_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    withdrawal_reason: Mapped[str] = mapped_column(Text, nullable=False, default="")
 
     # Optimistic concurrency. Two writers who both read version 3 cannot both write
     # version 4: the second update matches no row and is retried or reported.
@@ -78,6 +80,12 @@ class GameRow(Base):
         cascade="all, delete-orphan",
         lazy="selectin",
         order_by="ReviewRow.at",
+    )
+    promotions: Mapped[list[PromotionRow]] = relationship(
+        back_populates="game",
+        cascade="all, delete-orphan",
+        lazy="selectin",
+        order_by="PromotionRow.created_at",
     )
 
     __table_args__ = (
@@ -157,3 +165,34 @@ class OwnershipRow(Base):
         UniqueConstraint("order_id", name="uq_ownership_order"),
         Index("ix_ownerships_owner_status", "owner_id", "status"),
     )
+
+
+class PromotionRow(Base):
+    """A proposed or agreed discount.
+
+    A row with a state rather than a column on `games`, because requirement 1.9 needs Support
+    to propose and the developer to approve — and because a promotion has a window, so "what
+    does this cost" is a question about a moment rather than a stored number.
+    """
+
+    __tablename__ = "promotions"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    game_id: Mapped[str] = mapped_column(
+        String(64), ForeignKey("games.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    discount_bps: Mapped[int] = mapped_column(Integer, nullable=False)
+    state: Mapped[str] = mapped_column(String(16), nullable=False)
+    starts_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    ends_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    proposed_by: Mapped[str] = mapped_column(String(64), nullable=False)
+    festival_id: Mapped[str] = mapped_column(String(64), nullable=False, default="")
+    note: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    decided_by: Mapped[str] = mapped_column(String(64), nullable=False, default="")
+    decision_note: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+    decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+    game: Mapped[GameRow] = relationship(back_populates="promotions")

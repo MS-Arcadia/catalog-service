@@ -33,3 +33,12 @@ CMD_REVOKE_OWNERSHIP = "arcadia.catalog.v1.RevokeOwnershipCommand"
 
 AGGREGATE_GAME = "game"
 AGGREGATE_OWNERSHIP = "ownership"
+
+# --- promotions and withdrawal, also on game-events -----------------------
+
+GAME_WITHDRAWN = "arcadia.catalog.v1.GameWithdrawn"
+GAME_RELISTED = "arcadia.catalog.v1.GameRelisted"
+PROMOTION_PROPOSED = "arcadia.catalog.v1.PromotionProposed"
+PROMOTION_APPROVED = "arcadia.catalog.v1.PromotionApproved"
+PROMOTION_REJECTED = "arcadia.catalog.v1.PromotionRejected"
+PROMOTION_CANCELLED = "arcadia.catalog.v1.PromotionCancelled"

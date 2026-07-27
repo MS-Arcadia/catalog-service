@@ -6,7 +6,7 @@ requirement: Support judges, the developer decides the price and pushes the butt
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, status
 
 from app.adapters.inbound.rest.deps import (
     CallerDep,
@@ -20,8 +20,12 @@ from app.application.dto import (
     GameView,
     Page,
     PriceRequest,
+    PromotionDecisionRequest,
+    ProposePromotionRequest,
     ReviewRequest,
+    WithdrawRequest,
 )
+from app.platform import errors
 from app.platform.auth import Role, require
 
 router = APIRouter(prefix="/v1", tags=["workflow"])
@@ -131,3 +135,133 @@ async def suggest_price(
 ) -> GameDetailView:
     """Propose a price. Advisory only — the developer sets the real one."""
     return await service.suggest_price(game_id=game_id, support_id=caller.user_id, request=request)
+
+
+# --- taking a game off sale ---------------------------------------------
+
+
+@router.post("/games/{game_id}/withdraw", response_model=GameDetailView)
+async def withdraw(
+    service: WorkflowServiceDep, caller: CallerDep, game_id: str, request: WithdrawRequest
+) -> GameDetailView:
+    """Stop selling a game.
+
+    Either the developer — retiring a title — or staff, acting on a report. One endpoint
+    rather than two, because it is the same operation and who did it is recorded either way.
+
+    **Existing owners keep their entitlement.** They paid for it. This stops new purchases.
+    """
+    if not (caller.is_staff or caller.role is Role.DEVELOPER):
+        raise errors.permission_denied(
+            "only the developer or staff can withdraw a game", reason="ROLE_REQUIRED"
+        )
+    return await service.withdraw(
+        game_id=game_id,
+        actor_id=caller.user_id,
+        is_staff=caller.is_staff,
+        request=request,
+    )
+
+
+@router.post(
+    "/games/{game_id}/relist", response_model=GameDetailView, dependencies=[developer_only]
+)
+async def relist(service: WorkflowServiceDep, caller: CallerDep, game_id: str) -> GameDetailView:
+    """Put a withdrawn game back on sale.
+
+    The developer's call even where Support withdrew it: Support's remedy for content it
+    objects to is to withdraw it again, not to hold the listing hostage.
+    """
+    return await service.relist(game_id=game_id, developer_id=caller.user_id)
+
+
+# --- promotions ---------------------------------------------------------
+#
+# Requirement 1.9's two halves, as two endpoints: Support proposes, the developer decides.
+
+
+@router.post(
+    "/games/{game_id}/promotions",
+    response_model=GameDetailView,
+    status_code=status.HTTP_201_CREATED,
+    dependencies=[staff_only],
+)
+async def propose_promotion(
+    service: WorkflowServiceDep,
+    caller: CallerDep,
+    game_id: str,
+    request: ProposePromotionRequest,
+) -> GameDetailView:
+    """Propose a discount, or make the game free. Requirement 1.9.
+
+    Nothing changes for a buyer until the developer approves. `discount_bps` is basis points:
+    2000 is 20% off, 10000 makes it free.
+    """
+    return await service.propose_promotion(
+        game_id=game_id, support_id=caller.user_id, request=request
+    )
+
+
+@router.post(
+    "/games/{game_id}/promotions/{promotion_id}/approve",
+    response_model=GameDetailView,
+    dependencies=[developer_only],
+)
+async def approve_promotion(
+    service: WorkflowServiceDep,
+    caller: CallerDep,
+    game_id: str,
+    promotion_id: str,
+    request: PromotionDecisionRequest,
+) -> GameDetailView:
+    """The developer agrees. The discount takes effect inside its window."""
+    return await service.decide_promotion(
+        game_id=game_id,
+        promotion_id=promotion_id,
+        developer_id=caller.user_id,
+        approve=True,
+        request=request,
+    )
+
+
+@router.post(
+    "/games/{game_id}/promotions/{promotion_id}/reject",
+    response_model=GameDetailView,
+    dependencies=[developer_only],
+)
+async def reject_promotion(
+    service: WorkflowServiceDep,
+    caller: CallerDep,
+    game_id: str,
+    promotion_id: str,
+    request: PromotionDecisionRequest,
+) -> GameDetailView:
+    """The developer declines. The price is unchanged."""
+    return await service.decide_promotion(
+        game_id=game_id,
+        promotion_id=promotion_id,
+        developer_id=caller.user_id,
+        approve=False,
+        request=request,
+    )
+
+
+@router.delete("/games/{game_id}/promotions/{promotion_id}", response_model=GameDetailView)
+async def cancel_promotion(
+    service: WorkflowServiceDep, caller: CallerDep, game_id: str, promotion_id: str
+) -> GameDetailView:
+    """End a promotion early.
+
+    Either side may cancel: whoever notices a discount is wrong should be able to stop it.
+    Cancelling one that has already ended changes nothing and is not an error.
+    """
+    if not (caller.is_staff or caller.role is Role.DEVELOPER):
+        raise errors.permission_denied(
+            "only the developer or staff can cancel a promotion", reason="ROLE_REQUIRED"
+        )
+    return await service.cancel_promotion(
+        game_id=game_id,
+        promotion_id=promotion_id,
+        actor_id=caller.user_id,
+        is_staff=caller.is_staff,
+    )

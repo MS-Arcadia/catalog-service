@@ -18,6 +18,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from enum import StrEnum
 
+from app.domain.promotion import Promotion, PromotionState
 from app.platform import errors
 from app.platform.money import Money
 
@@ -38,6 +39,13 @@ class GameState(StrEnum):
     APPEALED = "APPEALED"
     PRICED = "PRICED"
     PUBLISHED = "PUBLISHED"
+    # Taken off sale after having been published. Existing owners keep their entitlement —
+    # they paid for it — so this affects what can be *bought*, not what can be played.
+    #
+    # Not in the architecture document's state machine, which has no way to stop selling a
+    # game at all. Support needs one for reported content, and a developer needs one to
+    # retire a title.
+    WITHDRAWN = "WITHDRAWN"
 
 
 class MediaKind(StrEnum):
@@ -60,6 +68,10 @@ REASON_PRICE_NOT_SET = "FINAL_PRICE_NOT_SET"
 REASON_ALREADY_PUBLISHED = "GAME_ALREADY_PUBLISHED"
 REASON_NOT_PUBLISHED = "GAME_NOT_PUBLISHED"
 REASON_NEGATIVE_PRICE = "PRICE_NEGATIVE"
+REASON_WITHDRAWN = "GAME_WITHDRAWN"
+REASON_ALREADY_PENDING = "PROMOTION_ALREADY_PENDING"
+REASON_NO_PROMOTION = "NO_PROMOTION"
+REASON_LAST_VERSION = "LAST_VERSION_OF_PUBLISHED_GAME"
 
 
 @dataclass(slots=True)
@@ -118,9 +130,12 @@ class Game:
     versions: list[GameVersion] = field(default_factory=list)
     media: list[GameMedia] = field(default_factory=list)
     reviews: list[ReviewRecord] = field(default_factory=list)
+    promotions: list[Promotion] = field(default_factory=list)
     created_at: datetime | None = None
     updated_at: datetime | None = None
     published_at: datetime | None = None
+    withdrawn_at: datetime | None = None
+    withdrawal_reason: str = ""
     version: int = 0
 
     # --- construction ----------------------------------------------------
@@ -409,13 +424,99 @@ class Game:
 
     # --- queries used by other contexts ----------------------------------
 
-    def price_for_sale(self) -> Money:
+    def withdraw(self, *, reason: str = "", now: datetime) -> None:
+        """Take a published game off sale.
+
+        Existing owners keep their entitlement — they paid for it, and revoking on withdrawal
+        would punish them for somebody else's decision. This stops it being *bought*.
+
+        Available to the developer, who may be retiring a title, and to staff, who may be
+        acting on a report. The domain does not distinguish: the caller has already been
+        authorised, and the reason is recorded either way.
+        """
+        self._require_state(GameState.PUBLISHED, action="withdraw")
+        self.state = GameState.WITHDRAWN
+        self.withdrawal_reason = _clean_text(reason, REVIEW_NOTE_MAX, "reason")
+        self.withdrawn_at = now
+        self.updated_at = now
+
+    def relist(self, *, now: datetime) -> None:
+        """Put a withdrawn game back on sale.
+
+        Straight back to PUBLISHED rather than through review again: the game was already
+        approved, and nothing about it changed by being off sale. If the withdrawal was for
+        content Support objected to, the fix is a new build and Support withdrawing it again —
+        not a workflow that pretends the approval was undone.
+        """
+        self._require_state(GameState.WITHDRAWN, action="relist")
+        if self.final_price is None:
+            raise errors.failed_precondition(
+                "set a price before relisting", reason=REASON_PRICE_NOT_SET
+            )
+        self.state = GameState.PUBLISHED
+        self.withdrawal_reason = ""
+        self.withdrawn_at = None
+        self.updated_at = now
+
+    # --- promotions -------------------------------------------------------
+
+    def live_promotion(self, now: datetime) -> Promotion | None:
+        """The promotion affecting the price at ``now``, if any.
+
+        If several overlap — a festival and a publisher's own sale, say — the **largest
+        discount** wins. Not the newest: a buyer who was shown 40% off should not pay 20%
+        because somebody added a second promotion afterwards.
+        """
+        live = [p for p in self.promotions if p.is_live_at(now)]
+        if not live:
+            return None
+        return max(live, key=lambda p: p.discount_bps)
+
+    def add_promotion(self, promotion: Promotion) -> None:
+        """Attach a proposed promotion.
+
+        Only one may be awaiting a decision at a time. Two pending proposals would leave the
+        developer approving one without knowing the other exists.
+        """
+        if any(p.state is PromotionState.PENDING for p in self.promotions):
+            raise errors.conflict(
+                "this game already has a promotion awaiting the developer's decision",
+                reason=REASON_ALREADY_PENDING,
+            )
+        self.promotions.append(promotion)
+
+    def promotion(self, promotion_id: str) -> Promotion:
+        for candidate in self.promotions:
+            if candidate.id == promotion_id:
+                return candidate
+        raise errors.not_found(
+            f"promotion {promotion_id} does not exist on this game", reason=REASON_NO_PROMOTION
+        )
+
+    @property
+    def pending_promotion(self) -> Promotion | None:
+        for candidate in self.promotions:
+            if candidate.state is PromotionState.PENDING:
+                return candidate
+        return None
+
+    # --- what a buyer pays ------------------------------------------------
+
+    def price_for_sale(self, now: datetime) -> Money:
         """The price a buyer pays, or a refusal if the game is not on sale.
 
-        The order service asks this before starting a purchase saga, so "is it for
-        sale" and "what does it cost" are answered by one rule that cannot disagree
-        with itself.
+        The order service asks this before starting a purchase saga, so "is it for sale", "what
+        does it cost" and "is it discounted right now" are answered by one rule that cannot
+        disagree with itself. A separate discount lookup would eventually be done at a
+        different moment and sell at a price nobody offered.
+
+        Takes ``now`` because a promotion has a window. The price is a function of time, and
+        pretending otherwise is how a discount outlives its festival.
         """
+        if self.state is GameState.WITHDRAWN:
+            raise errors.failed_precondition(
+                f"game {self.id} is no longer on sale", reason=REASON_WITHDRAWN
+            )
         if self.state is not GameState.PUBLISHED:
             raise errors.failed_precondition(
                 f"game {self.id} is not published", reason=REASON_NOT_PUBLISHED
@@ -424,7 +525,11 @@ class Game:
             raise errors.failed_precondition(
                 f"game {self.id} has no price", reason=REASON_PRICE_NOT_SET
             )
-        return self.final_price
+
+        promotion = self.live_promotion(now)
+        if promotion is None:
+            return self.final_price
+        return promotion.apply_to(self.final_price)
 
     @property
     def last_review(self) -> ReviewRecord | None:

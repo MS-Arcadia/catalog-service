@@ -8,13 +8,14 @@ starts driving the domain model.
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.domain.game import Game, GameState, MediaKind
 from app.domain.ownership import Ownership
+from app.domain.promotion import Promotion
 from app.platform.money import Money
 
 
@@ -106,6 +107,44 @@ class PriceRequest(BaseModel):
 # --- responses -----------------------------------------------------------
 
 
+class PromotionView(BaseModel):
+    id: str
+    game_id: str
+    discount_bps: int
+    percent_off: float
+    state: str
+    starts_at: datetime
+    ends_at: datetime
+    live: bool
+    proposed_by: str
+    festival_id: str = ""
+    note: str = ""
+    decided_by: str = ""
+    decision_note: str = ""
+    created_at: datetime | None = None
+    decided_at: datetime | None = None
+
+    @classmethod
+    def of(cls, promotion: Promotion, *, now: datetime) -> PromotionView:
+        return cls(
+            id=promotion.id,
+            game_id=promotion.game_id,
+            discount_bps=promotion.discount_bps,
+            percent_off=promotion.percent_off,
+            state=str(promotion.state),
+            starts_at=promotion.starts_at,
+            ends_at=promotion.ends_at,
+            live=promotion.is_live_at(now),
+            proposed_by=promotion.proposed_by,
+            festival_id=promotion.festival_id,
+            note=promotion.note,
+            decided_by=promotion.decided_by,
+            decision_note=promotion.decision_note,
+            created_at=promotion.created_at,
+            decided_at=promotion.decided_at,
+        )
+
+
 class VersionView(BaseModel):
     id: str
     version: str
@@ -144,6 +183,12 @@ class GameView(BaseModel):
     suggested_price: MoneyView | None = None
     final_price: MoneyView | None = None
     teaser_ref: str = ""
+    # What a buyer would pay right now, discount included, and the promotion responsible.
+    # Separate from final_price so a storefront can show one struck through the other.
+    effective_price: MoneyView | None = None
+    discount_bps: int = 0
+    withdrawn_at: datetime | None = None
+    withdrawal_reason: str = ""
     versions: list[VersionView] = Field(default_factory=list)
     media: list[MediaView] = Field(default_factory=list)
     created_at: datetime | None = None
@@ -151,7 +196,19 @@ class GameView(BaseModel):
     published_at: datetime | None = None
 
     @classmethod
-    def of(cls, game: Game) -> GameView:
+    def of(cls, game: Game, *, now: datetime | None = None) -> GameView:
+        """Project a game for a client.
+
+        ``now`` decides whether a promotion is live, so it is passed rather than read: the
+        effective price is a function of time, and a view that quietly used the wall clock
+        would be untestable and would disagree with whatever the order service was told.
+        """
+        moment = now or datetime.now(UTC)
+        promotion = game.live_promotion(moment)
+        effective = game.final_price
+        if promotion is not None and game.final_price is not None:
+            effective = promotion.apply_to(game.final_price)
+
         return cls(
             id=game.id,
             developer_id=game.developer_id,
@@ -164,6 +221,10 @@ class GameView(BaseModel):
             suggested_price=MoneyView.of(game.suggested_price),
             final_price=MoneyView.of(game.final_price),
             teaser_ref=game.teaser_ref,
+            effective_price=MoneyView.of(effective),
+            discount_bps=promotion.discount_bps if promotion else 0,
+            withdrawn_at=game.withdrawn_at,
+            withdrawal_reason=game.withdrawal_reason,
             versions=[
                 VersionView(
                     id=v.id,
@@ -193,12 +254,15 @@ class GameDetailView(GameView):
     """
 
     reviews: list[ReviewView] = Field(default_factory=list)
+    promotions: list[PromotionView] = Field(default_factory=list)
 
     @classmethod
-    def of(cls, game: Game) -> GameDetailView:  # type: ignore[override]
-        base = GameView.of(game).model_dump()
+    def of(cls, game: Game, *, now: datetime | None = None) -> GameDetailView:  # type: ignore[override]
+        moment = now or datetime.now(UTC)
+        base = GameView.of(game, now=moment).model_dump()
         return cls(
             **base,
+            promotions=[PromotionView.of(p, now=moment) for p in game.promotions],
             reviews=[
                 ReviewView(
                     id=r.id,
@@ -249,10 +313,45 @@ class SaleabilityView(BaseModel):
     title: str
     developer_id: str
     purchasable: bool
+    # What the buyer will be charged, discount included. This is the number the order service
+    # builds the order from.
     price: MoneyView | None = None
+    # The undiscounted price, so a storefront can show it struck through. Never used for a
+    # calculation.
+    list_price: MoneyView | None = None
+    discount_bps: int = 0
+    promotion_ends_at: datetime | None = None
     already_owned: bool = False
     reason: str = ""
 
 
 def money_response(value: Money | None) -> dict[str, Any] | None:
     return value.to_wire() if value is not None else None
+
+
+# --- promotions ----------------------------------------------------------
+
+
+class ProposePromotionRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    # Basis points off, not a percentage: 2000 is 20%, 10000 makes the game free. Integers
+    # throughout, so there is no rounding argument about what "12.5% off" means.
+    discount_bps: int = Field(ge=1, le=10_000)
+    starts_at: datetime
+    ends_at: datetime
+    # The Festival service's id, if this belongs to one. Opaque to the catalog.
+    festival_id: str = Field(default="", max_length=64)
+    note: str = Field(default="", max_length=2_000)
+
+
+class PromotionDecisionRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    note: str = Field(default="", max_length=2_000)
+
+
+class WithdrawRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    reason: str = Field(default="", max_length=2_000)

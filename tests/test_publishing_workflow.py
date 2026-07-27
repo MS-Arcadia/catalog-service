@@ -260,12 +260,13 @@ def test_publishing_records_when_it_happened():
 
 
 def test_an_unpublished_game_has_no_sale_price():
-    """What the order service asks. One rule answers both halves of the question."""
+    """What the order service asks. One rule answers all of "is it for sale", "what does it
+    cost" and "is it discounted right now" — which is why it takes a moment in time."""
     clock = FixedClock()
     game = approved(clock)
     game.set_final_price(Money(1_000, CURRENCY), now=clock.now())
     with pytest.raises(errors.AppError) as caught:
-        game.price_for_sale()
+        game.price_for_sale(clock.now())
     assert caught.value.reason == "GAME_NOT_PUBLISHED"
 
 
@@ -274,7 +275,7 @@ def test_a_published_game_reports_its_price():
     game = approved(clock)
     game.set_final_price(Money(1_500, CURRENCY), now=clock.now())
     game.publish(now=clock.now())
-    assert game.price_for_sale() == Money(1_500, CURRENCY)
+    assert game.price_for_sale(clock.now()) == Money(1_500, CURRENCY)
 
 
 # --- developer edits after publication -----------------------------------

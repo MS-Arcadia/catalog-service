@@ -19,6 +19,7 @@ from app.adapters.outbound.models import (
     GameRow,
     GameVersionRow,
     OwnershipRow,
+    PromotionRow,
     ReviewRow,
 )
 from app.domain.game import (
@@ -31,6 +32,7 @@ from app.domain.game import (
     ReviewRecord,
 )
 from app.domain.ownership import Ownership, OwnershipStatus
+from app.domain.promotion import Promotion, PromotionState
 from app.platform import errors
 from app.platform.db import current_session
 from app.platform.money import Money
@@ -83,9 +85,29 @@ def _to_game(row: GameRow) -> Game:
             )
             for r in row.reviews
         ],
+        promotions=[
+            Promotion(
+                id=p.id,
+                game_id=p.game_id,
+                discount_bps=p.discount_bps,
+                state=PromotionState(p.state),
+                starts_at=p.starts_at,
+                ends_at=p.ends_at,
+                proposed_by=p.proposed_by,
+                festival_id=p.festival_id,
+                note=p.note,
+                decided_by=p.decided_by,
+                decision_note=p.decision_note,
+                created_at=p.created_at,
+                decided_at=p.decided_at,
+            )
+            for p in row.promotions
+        ],
         created_at=row.created_at,
         updated_at=row.updated_at,
         published_at=row.published_at,
+        withdrawn_at=row.withdrawn_at,
+        withdrawal_reason=row.withdrawal_reason,
         version=row.version,
     )
 
@@ -126,7 +148,7 @@ class PostgresGameRepository:
             return None
         # The lock is on the games row only; the children are loaded after it is held,
         # so nothing can add a version between the lock and the read.
-        await session.refresh(row, ["versions", "media", "reviews"])
+        await session.refresh(row, ["versions", "media", "reviews", "promotions"])
         return _to_game(row)
 
     async def save(self, game: Game) -> None:
@@ -161,6 +183,8 @@ class PostgresGameRepository:
         row.final_price_minor = game.final_price.minor if game.final_price else None
         row.final_price_currency = game.final_price.currency if game.final_price else None
         row.published_at = game.published_at
+        row.withdrawn_at = game.withdrawn_at
+        row.withdrawal_reason = game.withdrawal_reason
         if game.updated_at is not None:
             row.updated_at = game.updated_at
         row.version = expected + 1
@@ -243,6 +267,8 @@ class PostgresGameRepository:
             final_price_minor=game.final_price.minor if game.final_price else None,
             final_price_currency=game.final_price.currency if game.final_price else None,
             published_at=game.published_at,
+            withdrawn_at=game.withdrawn_at,
+            withdrawal_reason=game.withdrawal_reason,
             version=0,
         )
         if game.created_at is not None:
@@ -288,6 +314,24 @@ class PostgresGameRepository:
                 at=r.at,
             )
             for r in game.reviews
+        ]
+        row.promotions = [
+            PromotionRow(
+                id=p.id,
+                game_id=game.id,
+                discount_bps=p.discount_bps,
+                state=str(p.state),
+                starts_at=p.starts_at,
+                ends_at=p.ends_at,
+                proposed_by=p.proposed_by,
+                festival_id=p.festival_id,
+                note=p.note,
+                decided_by=p.decided_by,
+                decision_note=p.decision_note,
+                decided_at=p.decided_at,
+                **({"created_at": p.created_at} if p.created_at is not None else {}),
+            )
+            for p in game.promotions
         ]
 
 

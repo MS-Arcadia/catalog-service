@@ -98,10 +98,14 @@ class OwnershipService:
                 )
                 return
 
-            # Checked at grant time as well as at purchase time. A game can be
-            # unpublished between the two, and the entitlement is the thing that
-            # actually matters.
-            if game.state is not GameState.PUBLISHED:
+            # Checked at grant time as well as at purchase time, because a game's state can
+            # change in between.
+            #
+            # WITHDRAWN is accepted deliberately. A game taken off sale after somebody paid for
+            # it must still reach them: they bought it while it was on sale, and refusing the
+            # grant would take their money and give them nothing. Withdrawal stops *new*
+            # purchases, which the pre-flight check handles.
+            if game.state not in (GameState.PUBLISHED, GameState.WITHDRAWN):
                 await self._publish_grant_failed(
                     session,
                     order_id=order_id,
@@ -212,31 +216,39 @@ class OwnershipService:
                 existing = await self._ownerships.find(game_id=game_id, owner_id=buyer_id)
                 owned = existing is not None and existing.is_active
 
+        def refuse(reason: str) -> SaleabilityView:
+            return SaleabilityView(
+                game_id=game.id,
+                title=game.title,
+                developer_id=game.developer_id,
+                purchasable=False,
+                already_owned=owned,
+                reason=reason,
+            )
+
+        if game.state is GameState.WITHDRAWN:
+            return refuse("GAME_WITHDRAWN")
         if game.state is not GameState.PUBLISHED:
-            return SaleabilityView(
-                game_id=game.id,
-                title=game.title,
-                developer_id=game.developer_id,
-                purchasable=False,
-                already_owned=owned,
-                reason="GAME_NOT_PUBLISHED",
-            )
+            return refuse("GAME_NOT_PUBLISHED")
         if game.final_price is None:
-            return SaleabilityView(
-                game_id=game.id,
-                title=game.title,
-                developer_id=game.developer_id,
-                purchasable=False,
-                already_owned=owned,
-                reason="FINAL_PRICE_NOT_SET",
-            )
+            return refuse("FINAL_PRICE_NOT_SET")
+
+        # The price the buyer will actually be charged, discount included. Asked once, here,
+        # rather than letting the order service look the discount up separately — two lookups
+        # at two moments is how a sale completes at a price nobody was offered.
+        now = self._clock.now()
+        price = game.price_for_sale(now)
+        promotion = game.live_promotion(now)
 
         return SaleabilityView(
             game_id=game.id,
             title=game.title,
             developer_id=game.developer_id,
             purchasable=not owned,
-            price=MoneyView.of(game.final_price),
+            price=MoneyView.of(price),
+            list_price=MoneyView.of(game.final_price),
+            discount_bps=promotion.discount_bps if promotion else 0,
+            promotion_ends_at=promotion.ends_at if promotion else None,
             already_owned=owned,
             reason="GAME_ALREADY_OWNED" if owned else "",
         )
