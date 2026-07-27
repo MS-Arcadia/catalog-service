@@ -30,10 +30,12 @@ CURRENCY = "IRR"
 class Harness:
     def __init__(self) -> None:
         self.clock = FixedClock()
-        self.games = FakeGameRepository()
-        self.ownerships = FakeOwnershipRepository()
-        self.publisher = RecordingPublisher()
         self.uow = FakeUnitOfWork()
+        # The repositories are given the unit of work so they can refuse a call made outside a
+        # scope, exactly as the real ones do.
+        self.games = FakeGameRepository(self.uow)
+        self.ownerships = FakeOwnershipRepository(self.uow)
+        self.publisher = RecordingPublisher()
         self.service = OwnershipService(
             uow=self.uow,
             games=self.games,
@@ -57,8 +59,23 @@ class Harness:
         game.state = GameState.APPROVED
         game.set_final_price(Money(1_000_000, CURRENCY), now=self.clock.now())
         game.publish(now=self.clock.now())
-        await self.games.add(game)
+        async with self.uow.begin():
+            await self.games.add(game)
         return game
+
+    # --- scoped accessors for assertions ---------------------------------
+    #
+    # The repositories refuse a call made outside a unit of work, just as the real ones do, so
+    # a test reading state back has to open one. These wrap that so the assertions stay
+    # readable.
+
+    async def save_game(self, game: Game) -> None:
+        async with self.uow.begin():
+            await self.games.save(game)
+
+    async def ownership_of(self, *, game_id: str, owner_id: str):
+        async with self.uow.read():
+            return await self.ownerships.find(game_id=game_id, owner_id=owner_id)
 
 
 @pytest.fixture
@@ -77,7 +94,7 @@ async def test_granting_ownership_publishes_the_reply_the_saga_waits_for(harness
     assert event["payload"]["order_id"] == "order-1"
     assert event["payload"]["owner_id"] == "user-1"
 
-    stored = await harness.ownerships.find(game_id="game-1", owner_id="user-1")
+    stored = await harness.ownership_of(game_id="game-1", owner_id="user-1")
     assert stored is not None
     assert stored.status is OwnershipStatus.ACTIVE
 
@@ -89,7 +106,7 @@ async def test_a_gift_records_who_sent_it(harness: Harness):
         order_id="order-1", game_id="game-1", owner_id="recipient-1", gifted_by="buyer-1"
     )
 
-    stored = await harness.ownerships.find(game_id="game-1", owner_id="recipient-1")
+    stored = await harness.ownership_of(game_id="game-1", owner_id="recipient-1")
     assert stored is not None
     assert stored.owner_id == "recipient-1"
     assert stored.gifted_by == "buyer-1"
@@ -157,14 +174,14 @@ async def test_a_game_unpublished_after_purchase_fails_the_grant(harness: Harnes
     """The window between "priced and published" and "grant arrives" is real."""
     game = await harness.with_published_game()
     game.state = GameState.APPROVED
-    await harness.games.save(game)
+    await harness.save_game(game)
 
     await harness.service.grant(order_id="order-1", game_id="game-1", owner_id="user-1")
 
     assert harness.publisher.last(ev.OWNERSHIP_GRANT_FAILED)["payload"]["reason"] == (
         "GAME_NOT_PUBLISHED"
     )
-    assert await harness.ownerships.find(game_id="game-1", owner_id="user-1") is None
+    assert await harness.ownership_of(game_id="game-1", owner_id="user-1") is None
 
 
 # --- revocation ----------------------------------------------------------
@@ -176,7 +193,7 @@ async def test_revoking_deactivates_the_entitlement_and_replies(harness: Harness
 
     await harness.service.revoke(order_id="order-1")
 
-    stored = await harness.ownerships.find(game_id="game-1", owner_id="user-1")
+    stored = await harness.ownership_of(game_id="game-1", owner_id="user-1")
     assert stored is not None
     assert stored.status is OwnershipStatus.REVOKED
     assert harness.publisher.last(ev.OWNERSHIP_REVOKED)["payload"]["order_id"] == "order-1"
@@ -211,7 +228,7 @@ async def test_a_refunded_game_can_be_bought_again(harness: Harness):
 
     await harness.service.grant(order_id="order-2", game_id="game-1", owner_id="user-1")
 
-    stored = await harness.ownerships.find(game_id="game-1", owner_id="user-1")
+    stored = await harness.ownership_of(game_id="game-1", owner_id="user-1")
     assert stored is not None
     assert stored.status is OwnershipStatus.ACTIVE
     assert stored.order_id == "order-2"
@@ -245,7 +262,7 @@ async def test_saleability_refuses_a_game_the_buyer_already_owns(harness: Harnes
 async def test_saleability_refuses_an_unpublished_game(harness: Harness):
     game = await harness.with_published_game()
     game.state = GameState.DRAFT
-    await harness.games.save(game)
+    await harness.save_game(game)
 
     view = await harness.service.check_saleable(game_id="game-1", buyer_id="user-1")
     assert view.purchasable is False

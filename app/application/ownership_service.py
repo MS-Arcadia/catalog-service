@@ -202,14 +202,15 @@ class OwnershipService:
         Price, publication state and existing ownership come back together so the saga
         cannot start from three answers taken at three different moments.
         """
-        game = await self._games.get(game_id)
-        if game is None:
-            raise errors.not_found(f"game {game_id} was not found")
+        async with self._uow.read():
+            game = await self._games.get(game_id)
+            if game is None:
+                raise errors.not_found(f"game {game_id} was not found")
 
-        owned = False
-        if buyer_id:
-            existing = await self._ownerships.find(game_id=game_id, owner_id=buyer_id)
-            owned = existing is not None and existing.is_active
+            owned = False
+            if buyer_id:
+                existing = await self._ownerships.find(game_id=game_id, owner_id=buyer_id)
+                owned = existing is not None and existing.is_active
 
         if game.state is not GameState.PUBLISHED:
             return SaleabilityView(
@@ -243,9 +244,10 @@ class OwnershipService:
     async def library(
         self, *, owner_id: str, limit: int, offset: int, active_only: bool = True
     ) -> Page[OwnershipView]:
-        items, total = await self._ownerships.list_for_owner(
-            owner_id, limit=limit, offset=offset, active_only=active_only
-        )
+        async with self._uow.read():
+            items, total = await self._ownerships.list_for_owner(
+                owner_id, limit=limit, offset=offset, active_only=active_only
+            )
         return Page(
             items=[OwnershipView.of(o) for o in items], total=total, limit=limit, offset=offset
         )
@@ -258,7 +260,8 @@ class OwnershipService:
         answers "was it ever granted", and callers who need "still active" ask for the
         entitlement itself.
         """
-        ownership = await self._ownerships.find(game_id=game_id, owner_id=owner_id)
+        async with self._uow.read():
+            ownership = await self._ownerships.find(game_id=game_id, owner_id=owner_id)
         return ownership is not None
 
     # --- internals -------------------------------------------------------

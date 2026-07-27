@@ -39,9 +39,14 @@ def client():
 
     get_config.cache_clear()
     app = build()
-    # No lifespan: it would run migrations and connect to Postgres, and nothing these
-    # tests assert on gets that far.
-    return TestClient(app)
+    # No lifespan: it would run migrations and connect to Postgres, and nothing these tests
+    # assert on gets that far.
+    #
+    # raise_server_exceptions=False so a request that *does* reach the database fails as a
+    # 500 through the app's own handler rather than propagating. Without it, whether this
+    # suite passes would depend on whether a Postgres happens to be listening on 5432 —
+    # which it is, when the compose stack is up.
+    return TestClient(app, raise_server_exceptions=False)
 
 
 def token(*, role: str = "BASIC_USER", user_id: str = "user-1", typ: str = "access", **extra):
@@ -49,6 +54,10 @@ def token(*, role: str = "BASIC_USER", user_id: str = "user-1", typ: str = "acce
         "sub": user_id,
         "role": role,
         "typ": typ,
+        # The verifier requires both, matching the Go services. A token without them is
+        # rejected — which is the point, and is why they are here rather than optional.
+        "iss": "arcadia-auth",
+        "aud": "arcadia",
         "exp": datetime.now(UTC) + timedelta(minutes=5),
         **extra,
     }
@@ -110,6 +119,8 @@ def test_an_expired_token_is_rejected(client):
         {
             "sub": "user-1",
             "role": "DEVELOPER",
+            "iss": "arcadia-auth",
+            "aud": "arcadia",
             "exp": datetime.now(UTC) - timedelta(hours=1),
         },
         SECRET,
@@ -124,7 +135,13 @@ def test_an_expired_token_is_rejected(client):
 
 def test_a_token_signed_with_the_wrong_key_is_rejected(client):
     forged = jwt.encode(
-        {"sub": "user-1", "role": "ADMIN", "exp": datetime.now(UTC) + timedelta(minutes=5)},
+        {
+            "sub": "user-1",
+            "role": "ADMIN",
+            "iss": "arcadia-auth",
+            "aud": "arcadia",
+            "exp": datetime.now(UTC) + timedelta(minutes=5),
+        },
         "a-different-secret-that-is-also-32-chars",
         algorithm="HS256",
     )

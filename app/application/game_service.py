@@ -155,6 +155,10 @@ class GameService:
         return GameView.of(game)
 
     # --- queries ---------------------------------------------------------
+    #
+    # Reads open `uow.read()`, not `uow.begin()`. They need a session — the repositories take
+    # it from `current_session` either way — but not a read-write transaction: one held open
+    # across a slow query keeps a connection for no reason, and a query has nothing to commit.
 
     async def get_public(self, game_id: str) -> GameView:
         """A game as anyone may see it.
@@ -163,7 +167,8 @@ class GameService:
         would confirm that a game with that id exists, which leaks a competitor's
         unannounced title.
         """
-        game = await self._games.get(game_id)
+        async with self._uow.read():
+            game = await self._games.get(game_id)
         if game is None or game.state is not GameState.PUBLISHED:
             raise errors.not_found(f"game {game_id} was not found")
         return GameView.of(game)
@@ -171,7 +176,8 @@ class GameService:
     async def get_detail(
         self, *, game_id: str, requester_id: str, is_staff: bool
     ) -> GameDetailView:
-        game = await self._games.get(game_id)
+        async with self._uow.read():
+            game = await self._games.get(game_id)
         if game is None:
             raise errors.not_found(f"game {game_id} was not found")
         if not is_staff and game.developer_id != requester_id:
@@ -186,21 +192,24 @@ class GameService:
     async def list_published(
         self, *, limit: int, offset: int, genre: str = "", search: str = ""
     ) -> Page[GameView]:
-        games, total = await self._games.list_published(
-            limit=limit, offset=offset, genre=genre, search=search
-        )
+        async with self._uow.read():
+            games, total = await self._games.list_published(
+                limit=limit, offset=offset, genre=genre, search=search
+            )
         return Page(items=[GameView.of(g) for g in games], total=total, limit=limit, offset=offset)
 
     async def list_mine(
         self, *, developer_id: str, limit: int, offset: int, state: GameState | None = None
     ) -> Page[GameView]:
-        games, total = await self._games.list_for_developer(
-            developer_id, limit=limit, offset=offset, state=state
-        )
+        async with self._uow.read():
+            games, total = await self._games.list_for_developer(
+                developer_id, limit=limit, offset=offset, state=state
+            )
         return Page(items=[GameView.of(g) for g in games], total=total, limit=limit, offset=offset)
 
     async def list_review_queue(self, *, limit: int, offset: int) -> Page[GameView]:
-        games, total = await self._games.list_for_review(limit=limit, offset=offset)
+        async with self._uow.read():
+            games, total = await self._games.list_for_review(limit=limit, offset=offset)
         return Page(items=[GameView.of(g) for g in games], total=total, limit=limit, offset=offset)
 
     # --- internals -------------------------------------------------------
