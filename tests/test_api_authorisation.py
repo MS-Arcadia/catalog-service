@@ -114,6 +114,37 @@ def test_a_refresh_token_is_not_a_credential(client):
     assert response.json()["reason"] == "REFRESH_TOKEN_USED"
 
 
+def test_a_token_that_does_not_declare_its_type_is_rejected(client):
+    """The hole the type check was widened to close.
+
+    The check used to refuse only `typ == "refresh"`, so a token that said nothing about itself
+    was taken to be an access token. The auth service spelled the claim `type` rather than `typ`,
+    which meant `typ` arrived empty — and its seven-day refresh tokens, carrying a full role, were
+    accepted on every endpoint of every service on the platform.
+
+    Written with a long expiry and an ADMIN role on purpose: that is what the real token looked
+    like.
+    """
+    forged = jwt.encode(
+        {
+            "sub": "user-1",
+            "role": "ADMIN",
+            # No `typ` at all. `type` is what the issuer sent, and nothing here reads it.
+            "type": "refresh",
+            "iss": "arcadia-auth",
+            "aud": "arcadia",
+            "exp": datetime.now(UTC) + timedelta(days=7),
+        },
+        SECRET,
+        algorithm="HS256",
+    )
+    response = client.post(
+        "/v1/games", json={"title": "x"}, headers={"Authorization": f"Bearer {forged}"}
+    )
+    assert response.status_code == 401
+    assert response.json()["reason"] == "WRONG_TOKEN_TYPE"
+
+
 def test_an_expired_token_is_rejected(client):
     expired = jwt.encode(
         {
