@@ -7,11 +7,14 @@ an unprotected write path gets shipped.
 
 from __future__ import annotations
 
-from typing import Annotated
+from collections.abc import Awaitable
+from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, Query, status
+from fastapi.encoders import jsonable_encoder
 
 from app.adapters.inbound.rest.deps import (
+    CacheDep,
     CallerDep,
     GameServiceDep,
     OwnershipServiceDep,
@@ -60,6 +63,7 @@ async def list_mine(
 @router.get("", response_model=Page[GameView])
 async def list_published(
     service: GameServiceDep,
+    cache: CacheDep,
     page: PageDep,
     genre: Annotated[str, Query(max_length=50)] = "",
     q: Annotated[str, Query(max_length=200)] = "",
@@ -67,13 +71,31 @@ async def list_published(
     """Browse published games. The only route with no authentication.
 
     A storefront that requires a login to look at is a storefront nobody finds.
+
+    Cached: this is requirement 2.3's p95-under-300ms target, and the storefront
+    is read hundreds of times for every write a developer makes. A stale listing
+    for up to the cache's TTL is a fine trade — the price shown here is never
+    what a purchase charges; order-service re-reads it synchronously before
+    charging anyone.
     """
-    return await service.list_published(limit=page.limit, offset=page.offset, genre=genre, search=q)
+    key = f"games:list:{page.limit}:{page.offset}:{genre}:{q}"
+    return await cache.get_or_set(
+        key,
+        lambda: _as_json(
+            service.list_published(limit=page.limit, offset=page.offset, genre=genre, search=q)
+        ),
+    )
 
 
 @router.get("/{game_id}", response_model=GameView)
-async def get_public(service: GameServiceDep, game_id: str) -> GameView:
-    return await service.get_public(game_id)
+async def get_public(service: GameServiceDep, cache: CacheDep, game_id: str) -> GameView:
+    return await cache.get_or_set(f"games:{game_id}", lambda: _as_json(service.get_public(game_id)))
+
+
+async def _as_json(awaitable: Awaitable[Any]) -> Any:
+    """A cache stores JSON, not a Pydantic model — this is the one place that
+    makes the two agree, so every route above stays free of the distinction."""
+    return jsonable_encoder(await awaitable)
 
 
 @router.get("/{game_id}/detail", response_model=GameDetailView)

@@ -15,10 +15,15 @@ from app.application.game_service import GameService
 from app.application.ownership_service import OwnershipService
 from app.application.workflow_service import WorkflowService
 from app.platform.auth import Principal, current_principal
+from app.platform.cache import Cache
 
 
 def games(request: Request) -> GameService:
     return request.app.state.game_service
+
+
+def cache(request: Request) -> Cache:
+    return request.app.state.cache
 
 
 def workflow(request: Request) -> WorkflowService:
@@ -46,6 +51,7 @@ class Pagination:
         self.offset = offset
 
 
+CacheDep = Annotated[Cache, Depends(cache)]
 GameServiceDep = Annotated[GameService, Depends(games)]
 WorkflowServiceDep = Annotated[WorkflowService, Depends(workflow)]
 OwnershipServiceDep = Annotated[OwnershipService, Depends(ownerships)]

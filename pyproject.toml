@@ -19,6 +19,7 @@ dependencies = [
     "aiokafka[snappy,lz4,zstd]>=0.12,<1.0",
     "pyjwt>=2.9,<3.0",
     "prometheus-client>=0.21,<1.0",
+    "redis>=5.0,<6.0",
 ]
 
 [project.optional-dependencies]

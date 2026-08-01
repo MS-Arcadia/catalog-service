@@ -43,6 +43,12 @@ class Config(BaseConfig):
     # parse at boot.
     cors_origins: CsvList = Field(default_factory=lambda: ["http://localhost:3000"])
 
+    # --- read-through cache ------------------------------------------------
+    # Empty disables it outright — the storefront reads correctly with no Redis
+    # running, just slower under repeated load. Never required to boot.
+    redis_url: str = ""
+    cache_ttl_seconds: int = 30
+
 
 @lru_cache
 def get_config() -> Config:

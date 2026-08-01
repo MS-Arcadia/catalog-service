@@ -13,6 +13,7 @@ from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 
+import redis.asyncio as redis
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy import text
@@ -31,6 +32,7 @@ from app.config import Config, get_config
 from app.platform import health, kafka, migrate
 from app.platform import logging as logx
 from app.platform.auth import Verifier
+from app.platform.cache import Cache
 from app.platform.db import UnitOfWork, create_engine, create_session_factory, strip_asyncpg_dsn
 from app.platform.events import new_id
 from app.platform.http import (
@@ -71,6 +73,9 @@ def build(config: Config | None = None) -> FastAPI:
     )
     sessions = create_session_factory(engine)
     uow = UnitOfWork(sessions)
+
+    redis_client = redis.from_url(cfg.redis_url, decode_responses=True) if cfg.redis_url else None
+    cache = Cache(redis_client, prefix=cfg.service_name, default_ttl=cfg.cache_ttl_seconds)
 
     game_repo = PostgresGameRepository()
     ownership_repo = PostgresOwnershipRepository()
@@ -119,6 +124,15 @@ def build(config: Config | None = None) -> FastAPI:
             await session.execute(text("SELECT 1"))
 
     probes.add("postgres", check_database, critical=True)
+
+    if redis_client is not None:
+
+        async def check_cache() -> None:
+            await redis_client.ping()
+
+        # Non-critical: the cache fails open in Cache.get_or_set, so losing Redis
+        # makes the catalogue slower, never unavailable.
+        probes.add("cache", check_cache, critical=False)
 
     if producer is not None:
 
@@ -182,6 +196,8 @@ def build(config: Config | None = None) -> FastAPI:
                 await dispatcher.stop()
             if producer is not None:
                 await producer.stop()
+            if redis_client is not None:
+                await redis_client.aclose()
             await engine.dispose()
             logger.info("catalog-service stopped")
 
@@ -209,6 +225,7 @@ def build(config: Config | None = None) -> FastAPI:
     app.state.game_service = game_service
     app.state.workflow_service = workflow_service
     app.state.ownership_service = ownership_service
+    app.state.cache = cache
     app.state.uow = uow
     app.state.sessions = sessions
 
