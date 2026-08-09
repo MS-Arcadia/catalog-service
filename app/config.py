@@ -4,9 +4,7 @@ from __future__ import annotations
 
 from functools import lru_cache
 
-from pydantic import Field
-
-from app.platform.config import BaseConfig, CsvList
+from app.platform.config import BaseConfig
 
 
 class Config(BaseConfig):
@@ -37,11 +35,6 @@ class Config(BaseConfig):
             self.topic_catalog_commands,
             f"{self.topic_catalog_commands}.dlq",
         ]
-
-    # CsvList, not list[str]: redeclaring the field here would otherwise discard the
-    # NoDecode annotation it carries in BaseConfig, and CORS_ORIGINS=a,b would fail to
-    # parse at boot.
-    # cors_origins: CsvList = Field(default_factory=lambda: ["http://localhost:3000"])
 
     # --- read-through cache ------------------------------------------------
     # Empty disables it outright — the storefront reads correctly with no Redis
