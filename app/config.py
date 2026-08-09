@@ -41,7 +41,7 @@ class Config(BaseConfig):
     # CsvList, not list[str]: redeclaring the field here would otherwise discard the
     # NoDecode annotation it carries in BaseConfig, and CORS_ORIGINS=a,b would fail to
     # parse at boot.
-    cors_origins: CsvList = Field(default_factory=lambda: ["http://localhost:3000"])
+    # cors_origins: CsvList = Field(default_factory=lambda: ["http://localhost:3000"])
 
     # --- read-through cache ------------------------------------------------
     # Empty disables it outright — the storefront reads correctly with no Redis
