@@ -205,6 +205,17 @@ def test_supports_suggested_price_does_not_constrain_the_developer():
     assert game.state is GameState.PRICED
 
 
+def test_support_can_suggest_a_price_while_the_game_is_still_in_review():
+    """The review screen offers a price before Approve, not after the card leaves the queue."""
+    clock = FixedClock()
+    game = a_game(clock)
+    game.submit(now=clock.now())
+    game.start_review(now=clock.now())
+    game.suggest_price(Money(500_000, CURRENCY), now=clock.now())
+    assert game.suggested_price == Money(500_000, CURRENCY)
+    assert game.state is GameState.IN_REVIEW
+
+
 def test_a_game_can_be_free():
     """A price of zero is legitimate — a festival, or a developer's choice."""
     clock = FixedClock()

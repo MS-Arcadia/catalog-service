@@ -399,8 +399,15 @@ class Game:
         would be the wrong behaviour.
         """
         _require_non_negative(price)
+        # Support's review screen offers a suggestion while the game is still
+        # IN_REVIEW. Restricting this to APPROVED meant the Suggest button 422'd,
+        # the card then left the queue on Approve, and the developer never saw a price.
         self._require_state(
-            GameState.APPROVED, GameState.PRICED, GameState.PUBLISHED, action="suggest a price for"
+            GameState.IN_REVIEW,
+            GameState.APPROVED,
+            GameState.PRICED,
+            GameState.PUBLISHED,
+            action="suggest a price for",
         )
         self.suggested_price = price
         self.updated_at = now
