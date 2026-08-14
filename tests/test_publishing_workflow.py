@@ -90,13 +90,17 @@ def test_a_game_with_no_build_cannot_be_submitted_for_review():
     assert game.state is GameState.DRAFT
 
 
-def test_a_game_with_no_description_cannot_be_submitted():
+def test_a_game_with_no_description_can_still_be_submitted():
+    """The developer UI does not collect a description on the submit step.
+
+    An empty blurb is a worse storefront than a blocked review queue, so submit
+    only insists on a build.
+    """
     clock = FixedClock()
     game = a_game(clock)
     game.update_details(description="", now=clock.now())
-    with pytest.raises(errors.AppError) as caught:
-        game.submit(now=clock.now())
-    assert caught.value.reason == "DESCRIPTION_REQUIRED"
+    game.submit(now=clock.now())
+    assert game.state is GameState.SUBMITTED
 
 
 def test_a_submitted_game_cannot_be_submitted_again():

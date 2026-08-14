@@ -326,11 +326,6 @@ class Game:
                 "upload at least one version before submitting for review",
                 reason=REASON_NO_VERSION,
             )
-        if not self.description.strip():
-            raise errors.failed_precondition(
-                "a description is required before submitting for review",
-                reason="DESCRIPTION_REQUIRED",
-            )
         self.state = GameState.SUBMITTED
         self.updated_at = now
 
