@@ -228,6 +228,7 @@ class PostgresGameRepository:
             str(GameState.SUBMITTED),
             str(GameState.IN_REVIEW),
             str(GameState.APPEALED),
+            str(GameState.PRICED),
         ]
         stmt = (
             select(GameRow)

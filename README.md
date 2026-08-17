@@ -40,8 +40,8 @@ Requirement 1.3 of the requirements document, plus the ownership half of 1.4.
 | Teaser and screenshots | Stored as media ids; the bytes live in the media service |
 | Support review | Approve, or reject with a **mandatory** explanation |
 | Appeal | A developer contests a rejection; it goes back into the queue |
-| Pricing | Support proposes, the developer decides |
-| Publication | The developer publishes |
+| Pricing | Support proposes; the developer accepts or counters |
+| Publication | Staff publish after the developer answers the price |
 | Ownership | Granted and revoked by the purchase saga, over Kafka |
 | Entitlement checks | What the order and review services ask about |
 
@@ -101,10 +101,10 @@ DRAFT ──► SUBMITTED ──► IN_REVIEW ──► APPROVED ──► PRICE
                                         back to IN_REVIEW ◄──┘
 ```
 
-§6.4 of the architecture document gives **publishing to Support**. Requirement 1.3 gives
-it to the **developer**, along with the final price. The requirements document says it was
-finalised after the ambiguity document was answered, so it wins: Support judges the game
-and may propose a price, the developer decides the price and pushes the button.
+§6.4 of the architecture document already gave **publishing to Support**. The flow is:
+
+Support reviews the build and **suggests a price**. The developer **accepts** that
+suggestion or **rejects** it with a different price. Staff then **publish**.
 
 ### A rejection must explain itself
 
@@ -170,8 +170,10 @@ Full schema at `/docs`. The shape of it:
 | `POST /v1/games/{id}/media` | Attach a teaser or screenshot (Developer) |
 | `POST /v1/games/{id}/submit` | Send for review (Developer) |
 | `POST /v1/games/{id}/appeal` | Contest a rejection (Developer) |
-| `POST /v1/games/{id}/price` | Set the final price (Developer) |
-| `POST /v1/games/{id}/publish` | Put it on sale (Developer) |
+| `POST /v1/games/{id}/price/accept` | Accept Support's suggested price (Developer) |
+| `POST /v1/games/{id}/price/reject` | Counter with a different price (Developer) |
+| `POST /v1/games/{id}/price` | Reprice a live listing (Developer) |
+| `POST /v1/games/{id}/publish` | Put it on sale (Support / Admin) |
 | `GET /v1/review-queue` | Everything waiting on a reviewer (Support) |
 | `POST /v1/games/{id}/review/start` | Claim a submission (Support) |
 | `POST /v1/games/{id}/review/approve` | Approve (Support) |

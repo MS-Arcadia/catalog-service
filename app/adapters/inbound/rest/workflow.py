@@ -1,7 +1,7 @@
 """Publishing workflow endpoints.
 
-The routes divide cleanly by who drives each step, and that division is the
-requirement: Support judges, the developer decides the price and pushes the button.
+Support suggests a price. The developer accepts it or counters with another.
+Staff then publish — the game does not go on sale until that confirmation.
 """
 
 from __future__ import annotations
@@ -59,14 +59,39 @@ async def appeal(
     return await service.appeal(game_id=game_id, developer_id=caller.user_id, request=request)
 
 
+@router.post(
+    "/games/{game_id}/price/accept",
+    response_model=GameDetailView,
+    dependencies=[developer_only],
+)
+async def accept_price(
+    service: WorkflowServiceDep, caller: CallerDep, game_id: str
+) -> GameDetailView:
+    """Take Support's suggested price. Staff still have to publish."""
+    return await service.accept_price(game_id=game_id, developer_id=caller.user_id)
+
+
+@router.post(
+    "/games/{game_id}/price/reject",
+    response_model=GameDetailView,
+    dependencies=[developer_only],
+)
+async def reject_price(
+    service: WorkflowServiceDep, caller: CallerDep, game_id: str, request: PriceRequest
+) -> GameDetailView:
+    """Refuse the suggestion and name the price the developer will sell at."""
+    return await service.reject_price(
+        game_id=game_id, developer_id=caller.user_id, request=request
+    )
+
+
 @router.post("/games/{game_id}/price", response_model=GameDetailView, dependencies=[developer_only])
 async def set_final_price(
     service: WorkflowServiceDep, caller: CallerDep, game_id: str, request: PriceRequest
 ) -> GameDetailView:
-    """Set the price the game sells at.
+    """Change the price of a listing that is already on sale.
 
-    Support's suggestion, if there is one, does not constrain this. Requirement 1.3
-    gives the developer the final say.
+    The first price is set by accept/reject, not here.
     """
     return await service.set_final_price(
         game_id=game_id, developer_id=caller.user_id, request=request
@@ -74,16 +99,11 @@ async def set_final_price(
 
 
 @router.post(
-    "/games/{game_id}/publish", response_model=GameDetailView, dependencies=[developer_only]
+    "/games/{game_id}/publish", response_model=GameDetailView, dependencies=[staff_only]
 )
 async def publish(service: WorkflowServiceDep, caller: CallerDep, game_id: str) -> GameDetailView:
-    """Put the game on sale.
-
-    The developer publishes, not Support. §6.4's diagram gives this to Support, but the
-    requirements were finalised afterwards and give it to the developer along with the
-    final price; the requirements win.
-    """
-    return await service.publish(game_id=game_id, developer_id=caller.user_id)
+    """Put the game on sale after the developer has answered the suggested price."""
+    return await service.publish(game_id=game_id, staff_id=caller.user_id)
 
 
 # --- Support's side -----------------------------------------------------
@@ -91,7 +111,7 @@ async def publish(service: WorkflowServiceDep, caller: CallerDep, game_id: str) 
 
 @router.get("/review-queue", response_model=Page[GameView], dependencies=[staff_only])
 async def review_queue(service: GameServiceDep, page: PageDep) -> Page[GameView]:
-    """Everything waiting on a reviewer, oldest first."""
+    """Everything waiting on staff: review, appeal, or a price ready to publish."""
     return await service.list_review_queue(limit=page.limit, offset=page.offset)
 
 
@@ -134,7 +154,7 @@ async def reject(
 async def suggest_price(
     service: WorkflowServiceDep, caller: CallerDep, game_id: str, request: PriceRequest
 ) -> GameDetailView:
-    """Propose a price. Advisory only — the developer sets the real one."""
+    """Propose a price. The developer accepts it or counters; staff then publish."""
     return await service.suggest_price(game_id=game_id, support_id=caller.user_id, request=request)
 
 

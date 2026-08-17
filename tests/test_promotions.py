@@ -31,7 +31,8 @@ def published(clock: FixedClock) -> Game:
     )
     game.add_version(version_id="v-1", label="1.0.0", file_ref="m-1", size_bytes=1, now=clock.now())
     game.state = GameState.APPROVED
-    game.set_final_price(PRICE, now=clock.now())
+    game.suggest_price(PRICE, now=clock.now())
+    game.accept_price(now=clock.now())
     game.publish(now=clock.now())
     return game
 

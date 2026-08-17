@@ -184,15 +184,63 @@ class WorkflowService:
             )
         return GameDetailView.of(game, now=self._clock.now())
 
+    async def accept_price(self, *, game_id: str, developer_id: str) -> GameDetailView:
+        """The developer takes Support's suggestion. Staff still have to publish."""
+        async with self._uow.begin() as session:
+            game = await self._load(game_id)
+            game.assert_developer(developer_id)
+            game.accept_price(now=self._clock.now())
+            await self._games.save(game)
+            await self._publisher.enqueue(
+                session,
+                event_type=ev.GAME_PRICE_SET,
+                aggregate_type=ev.AGGREGATE_GAME,
+                aggregate_id=game.id,
+                payload={
+                    "game_id": game.id,
+                    "developer_id": game.developer_id,
+                    "final_price": game.final_price.to_wire() if game.final_price else None,
+                    "suggested_price": (
+                        game.suggested_price.to_wire() if game.suggested_price else None
+                    ),
+                    "accepted_suggestion": True,
+                    "state": str(game.state),
+                },
+            )
+        return GameDetailView.of(game, now=self._clock.now())
+
+    async def reject_price(
+        self, *, game_id: str, developer_id: str, request: PriceRequest
+    ) -> GameDetailView:
+        """The developer refuses the suggestion and names their own price."""
+        price = self._money(request)
+        async with self._uow.begin() as session:
+            game = await self._load(game_id)
+            game.assert_developer(developer_id)
+            game.reject_price(price, now=self._clock.now())
+            await self._games.save(game)
+            await self._publisher.enqueue(
+                session,
+                event_type=ev.GAME_PRICE_SET,
+                aggregate_type=ev.AGGREGATE_GAME,
+                aggregate_id=game.id,
+                payload={
+                    "game_id": game.id,
+                    "developer_id": game.developer_id,
+                    "final_price": price.to_wire(),
+                    "suggested_price": (
+                        game.suggested_price.to_wire() if game.suggested_price else None
+                    ),
+                    "accepted_suggestion": False,
+                    "state": str(game.state),
+                },
+            )
+        return GameDetailView.of(game, now=self._clock.now())
+
     async def set_final_price(
         self, *, game_id: str, developer_id: str, request: PriceRequest
     ) -> GameDetailView:
-        """The developer's price. Free to differ from Support's suggestion.
-
-        Requirement 1.3 gives the developer the final say, so nothing here compares the
-        two. The suggestion is kept alongside it, which is what makes the difference
-        visible to whoever cares.
-        """
+        """Change the price of a listing that is already on sale."""
         price = self._money(request)
         async with self._uow.begin() as session:
             game = await self._load(game_id)
@@ -216,10 +264,9 @@ class WorkflowService:
             )
         return GameDetailView.of(game, now=self._clock.now())
 
-    async def publish(self, *, game_id: str, developer_id: str) -> GameDetailView:
+    async def publish(self, *, game_id: str, staff_id: str) -> GameDetailView:
         async with self._uow.begin() as session:
             game = await self._load(game_id)
-            game.assert_developer(developer_id)
             game.publish(now=self._clock.now())
             await self._games.save(game)
             price = game.final_price
@@ -237,6 +284,7 @@ class WorkflowService:
                     "tags": list(game.tags),
                     "final_price": price.to_wire() if price else None,
                     "teaser_ref": game.teaser_ref,
+                    "published_by": staff_id,
                     "published_at": game.published_at.isoformat() if game.published_at else None,
                 },
             )

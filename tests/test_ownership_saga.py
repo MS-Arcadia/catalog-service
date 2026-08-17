@@ -57,7 +57,8 @@ class Harness:
             version_id="v-1", label="1.0.0", file_ref="m-1", size_bytes=1, now=self.clock.now()
         )
         game.state = GameState.APPROVED
-        game.set_final_price(Money(1_000_000, CURRENCY), now=self.clock.now())
+        game.suggest_price(Money(1_000_000, CURRENCY), now=self.clock.now())
+        game.accept_price(now=self.clock.now())
         game.publish(now=self.clock.now())
         async with self.uow.begin():
             await self.games.add(game)

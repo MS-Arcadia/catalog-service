@@ -219,9 +219,23 @@ def test_a_developer_cannot_suggest_a_price(client):
     assert response.status_code == 403
 
 
-def test_support_cannot_publish_a_game(client):
-    """Requirement 1.3 gives publishing to the developer, so Support is refused here."""
-    response = client.post("/v1/games/game-1/publish", headers=auth(role="SUPPORT"))
+def test_a_developer_cannot_publish_a_game(client):
+    """Staff confirm the price and publish. The developer is refused here."""
+    response = client.post("/v1/games/game-1/publish", headers=auth(role="DEVELOPER"))
+    assert response.status_code == 403
+
+
+def test_support_cannot_accept_a_price(client):
+    response = client.post("/v1/games/game-1/price/accept", headers=auth(role="SUPPORT"))
+    assert response.status_code == 403
+
+
+def test_support_cannot_reject_a_price(client):
+    response = client.post(
+        "/v1/games/game-1/price/reject",
+        json={"amount_minor": 1000},
+        headers=auth(role="SUPPORT"),
+    )
     assert response.status_code == 403
 
 

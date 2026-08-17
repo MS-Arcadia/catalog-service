@@ -46,6 +46,18 @@ def approved(clock: FixedClock) -> Game:
     return game
 
 
+def priced(clock: FixedClock, *, final: Money | None = None) -> Game:
+    """Approved, with a suggestion answered, waiting for staff to publish."""
+    game = approved(clock)
+    suggested = Money(500_000, CURRENCY)
+    game.suggest_price(suggested, now=clock.now())
+    if final is None or final == suggested:
+        game.accept_price(now=clock.now())
+    else:
+        game.reject_price(final, now=clock.now())
+    return game
+
+
 # --- registration --------------------------------------------------------
 
 
@@ -193,16 +205,33 @@ def test_the_same_rejection_cannot_be_appealed_twice():
 # --- pricing -------------------------------------------------------------
 
 
-def test_supports_suggested_price_does_not_constrain_the_developer():
-    """Requirement 1.3: the suggestion is advisory, the developer decides."""
+def test_accepting_the_suggestion_uses_it_as_the_sale_price():
     clock = FixedClock()
     game = approved(clock)
     game.suggest_price(Money(500_000, CURRENCY), now=clock.now())
-    game.set_final_price(Money(2_000_000, CURRENCY), now=clock.now())
+    game.accept_price(now=clock.now())
+
+    assert game.final_price == Money(500_000, CURRENCY)
+    assert game.state is GameState.PRICED
+
+
+def test_rejecting_the_suggestion_sets_the_developers_price():
+    clock = FixedClock()
+    game = approved(clock)
+    game.suggest_price(Money(500_000, CURRENCY), now=clock.now())
+    game.reject_price(Money(2_000_000, CURRENCY), now=clock.now())
 
     assert game.suggested_price == Money(500_000, CURRENCY)
     assert game.final_price == Money(2_000_000, CURRENCY)
     assert game.state is GameState.PRICED
+
+
+def test_the_developer_cannot_answer_a_price_before_one_is_suggested():
+    clock = FixedClock()
+    game = approved(clock)
+    with pytest.raises(errors.AppError) as caught:
+        game.accept_price(now=clock.now())
+    assert caught.value.reason == "PRICE_NOT_SUGGESTED"
 
 
 def test_support_can_suggest_a_price_while_the_game_is_still_in_review():
@@ -220,15 +249,17 @@ def test_a_game_can_be_free():
     """A price of zero is legitimate — a festival, or a developer's choice."""
     clock = FixedClock()
     game = approved(clock)
-    game.set_final_price(Money(0, CURRENCY), now=clock.now())
+    game.suggest_price(Money(0, CURRENCY), now=clock.now())
+    game.accept_price(now=clock.now())
     assert game.final_price == Money(0, CURRENCY)
 
 
 def test_a_price_cannot_be_negative():
     clock = FixedClock()
     game = approved(clock)
+    game.suggest_price(Money(500_000, CURRENCY), now=clock.now())
     with pytest.raises(errors.AppError) as caught:
-        game.set_final_price(Money(-1, CURRENCY), now=clock.now())
+        game.reject_price(Money(-1, CURRENCY), now=clock.now())
     assert caught.value.reason == "PRICE_NEGATIVE"
 
 
@@ -236,15 +267,14 @@ def test_an_unapproved_game_cannot_be_priced():
     clock = FixedClock()
     game = a_game(clock)
     with pytest.raises(errors.AppError) as caught:
-        game.set_final_price(Money(1_000, CURRENCY), now=clock.now())
+        game.reject_price(Money(1_000, CURRENCY), now=clock.now())
     assert caught.value.reason == "GAME_WRONG_STATE"
 
 
 def test_repricing_a_published_game_keeps_it_published():
     """A price change is not a step backwards through the workflow."""
     clock = FixedClock()
-    game = approved(clock)
-    game.set_final_price(Money(1_000, CURRENCY), now=clock.now())
+    game = priced(clock, final=Money(1_000, CURRENCY))
     game.publish(now=clock.now())
     game.set_final_price(Money(800, CURRENCY), now=clock.now())
 
@@ -265,8 +295,7 @@ def test_a_game_cannot_be_published_before_it_is_priced():
 
 def test_publishing_records_when_it_happened():
     clock = FixedClock()
-    game = approved(clock)
-    game.set_final_price(Money(1_000, CURRENCY), now=clock.now())
+    game = priced(clock, final=Money(1_000, CURRENCY))
     at = clock.advance(hours=2)
     game.publish(now=at)
 
@@ -278,8 +307,7 @@ def test_an_unpublished_game_has_no_sale_price():
     """What the order service asks. One rule answers all of "is it for sale", "what does it
     cost" and "is it discounted right now" — which is why it takes a moment in time."""
     clock = FixedClock()
-    game = approved(clock)
-    game.set_final_price(Money(1_000, CURRENCY), now=clock.now())
+    game = priced(clock, final=Money(1_000, CURRENCY))
     with pytest.raises(errors.AppError) as caught:
         game.price_for_sale(clock.now())
     assert caught.value.reason == "GAME_NOT_PUBLISHED"
@@ -287,8 +315,7 @@ def test_an_unpublished_game_has_no_sale_price():
 
 def test_a_published_game_reports_its_price():
     clock = FixedClock()
-    game = approved(clock)
-    game.set_final_price(Money(1_500, CURRENCY), now=clock.now())
+    game = priced(clock, final=Money(1_500, CURRENCY))
     game.publish(now=clock.now())
     assert game.price_for_sale(clock.now()) == Money(1_500, CURRENCY)
 
@@ -300,8 +327,7 @@ def test_a_published_game_accepts_a_new_build_without_going_back_to_review():
     """Requirement 1.3, and the reason it matters: a game must not leave the store to
     ship its own bugfix."""
     clock = FixedClock()
-    game = approved(clock)
-    game.set_final_price(Money(1_000, CURRENCY), now=clock.now())
+    game = priced(clock, final=Money(1_000, CURRENCY))
     game.publish(now=clock.now())
 
     game.add_version(
@@ -315,8 +341,7 @@ def test_a_published_game_accepts_a_new_build_without_going_back_to_review():
 def test_the_last_build_of_a_published_game_cannot_be_removed():
     """People have paid for it. Removing the only build leaves them owning nothing."""
     clock = FixedClock()
-    game = approved(clock)
-    game.set_final_price(Money(1_000, CURRENCY), now=clock.now())
+    game = priced(clock, final=Money(1_000, CURRENCY))
     game.publish(now=clock.now())
 
     with pytest.raises(errors.AppError) as caught:
@@ -326,8 +351,7 @@ def test_the_last_build_of_a_published_game_cannot_be_removed():
 
 def test_an_older_build_of_a_published_game_can_be_removed():
     clock = FixedClock()
-    game = approved(clock)
-    game.set_final_price(Money(1_000, CURRENCY), now=clock.now())
+    game = priced(clock, final=Money(1_000, CURRENCY))
     game.publish(now=clock.now())
     game.add_version(
         version_id="v-2", label="1.0.1", file_ref="media-2", size_bytes=2048, now=clock.now()

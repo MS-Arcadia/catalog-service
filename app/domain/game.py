@@ -5,11 +5,11 @@ exists to get a request to these rules and a result back out. It imports nothing
 the platform's money and error types, so the rules can be read, and tested, without a
 database anywhere in sight.
 
-The state machine follows §6.4 of the architecture document with one correction from
-the requirements: the requirements were finalised after the ambiguity document, and
-they give the **developer** the final price and the act of publishing, where the older
-diagram gave publishing to Support. Support proposes a price; it is only ever a
-proposal.
+The state machine follows the publishing conversation, not a single button:
+
+1. Support reviews the build, then **suggests a price**.
+2. The developer **accepts** that suggestion or **rejects** it with a different price.
+3. Staff **publish** — the game does not go on sale until that confirmation.
 """
 
 from __future__ import annotations
@@ -69,6 +69,7 @@ REASON_NOT_OWNER = "NOT_GAME_DEVELOPER"
 REASON_NO_VERSION = "GAME_HAS_NO_VERSION"
 REASON_NOTE_REQUIRED = "REVIEW_NOTE_REQUIRED"
 REASON_PRICE_NOT_SET = "FINAL_PRICE_NOT_SET"
+REASON_NO_SUGGESTION = "PRICE_NOT_SUGGESTED"
 REASON_ALREADY_PUBLISHED = "GAME_ALREADY_PUBLISHED"
 REASON_NOT_PUBLISHED = "GAME_NOT_PUBLISHED"
 REASON_NEGATIVE_PRICE = "PRICE_NEGATIVE"
@@ -394,34 +395,53 @@ class Game:
     def suggest_price(self, price: Money, *, now: datetime) -> None:
         """Record Support's proposed price.
 
-        It changes no state and constrains nothing. The requirement is explicit that
-        the developer sets the final price freely, so a suggestion that acted as a cap
-        would be the wrong behaviour.
+        The developer cannot accept or counter until this exists. Suggesting while
+        the game is still IN_REVIEW is allowed so the review screen can attach a
+        price before Approve takes the card out of the queue.
         """
         _require_non_negative(price)
-        # Support's review screen offers a suggestion while the game is still
-        # IN_REVIEW. Restricting this to APPROVED meant the Suggest button 422'd,
-        # the card then left the queue on Approve, and the developer never saw a price.
         self._require_state(
             GameState.IN_REVIEW,
             GameState.APPROVED,
-            GameState.PRICED,
-            GameState.PUBLISHED,
             action="suggest a price for",
         )
         self.suggested_price = price
         self.updated_at = now
 
-    def set_final_price(self, price: Money, *, now: datetime) -> None:
-        _require_non_negative(price)
-        self._require_state(
-            GameState.APPROVED, GameState.PRICED, GameState.PUBLISHED, action="price"
-        )
-        self.final_price = price
-        # Pricing an already published game is a price change, not a step backwards.
-        if self.state is GameState.APPROVED:
-            self.state = GameState.PRICED
+    def accept_price(self, *, now: datetime) -> None:
+        """Take Support's suggestion as the sale price, and wait for staff to publish."""
+        self._require_state(GameState.APPROVED, action="accept a price for")
+        self._require_suggestion()
+        self.final_price = self.suggested_price
+        self.state = GameState.PRICED
         self.updated_at = now
+
+    def reject_price(self, price: Money, *, now: datetime) -> None:
+        """Refuse the suggestion and name the price the developer will sell at."""
+        _require_non_negative(price)
+        self._require_state(GameState.APPROVED, action="propose a different price for")
+        self._require_suggestion()
+        self.final_price = price
+        self.state = GameState.PRICED
+        self.updated_at = now
+
+    def set_final_price(self, price: Money, *, now: datetime) -> None:
+        """Change the price of a game that is already on sale.
+
+        The first price is set by accept/reject, not here. Repricing a live listing
+        is a price change, not a step backwards through the workflow.
+        """
+        _require_non_negative(price)
+        self._require_state(GameState.PUBLISHED, GameState.PREORDER, action="reprice")
+        self.final_price = price
+        self.updated_at = now
+
+    def _require_suggestion(self) -> None:
+        if self.suggested_price is None:
+            raise errors.failed_precondition(
+                "support must suggest a price before the developer can answer it",
+                reason=REASON_NO_SUGGESTION,
+            )
 
     def publish(self, *, now: datetime) -> None:
         self._require_state(GameState.PRICED, action="publish")

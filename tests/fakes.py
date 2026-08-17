@@ -145,7 +145,12 @@ class FakeGameRepository:
 
     async def list_for_review(self, *, limit: int, offset: int) -> tuple[list[Game], int]:
         _require_scope(self._uow)
-        waiting = {GameState.SUBMITTED, GameState.IN_REVIEW, GameState.APPEALED}
+        waiting = {
+            GameState.SUBMITTED,
+            GameState.IN_REVIEW,
+            GameState.APPEALED,
+            GameState.PRICED,
+        }
         items = [g for g in self.games.values() if g.state in waiting]
         return items[offset : offset + limit], len(items)
 
