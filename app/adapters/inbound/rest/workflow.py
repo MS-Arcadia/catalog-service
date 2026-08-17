@@ -80,9 +80,7 @@ async def reject_price(
     service: WorkflowServiceDep, caller: CallerDep, game_id: str, request: PriceRequest
 ) -> GameDetailView:
     """Refuse the suggestion and name the price the developer will sell at."""
-    return await service.reject_price(
-        game_id=game_id, developer_id=caller.user_id, request=request
-    )
+    return await service.reject_price(game_id=game_id, developer_id=caller.user_id, request=request)
 
 
 @router.post("/games/{game_id}/price", response_model=GameDetailView, dependencies=[developer_only])
@@ -98,9 +96,7 @@ async def set_final_price(
     )
 
 
-@router.post(
-    "/games/{game_id}/publish", response_model=GameDetailView, dependencies=[staff_only]
-)
+@router.post("/games/{game_id}/publish", response_model=GameDetailView, dependencies=[staff_only])
 async def publish(service: WorkflowServiceDep, caller: CallerDep, game_id: str) -> GameDetailView:
     """Put the game on sale after the developer has answered the suggested price."""
     return await service.publish(game_id=game_id, staff_id=caller.user_id)
