@@ -89,16 +89,129 @@ instead of a copy.
 
 ---
 
+## Use cases
+
+### Developer
+
+| # | Use case | Notes |
+|---|---|---|
+| 1 | Register a game | Starts in `DRAFT` |
+| 2 | Edit a draft | Title, description, requirements, genres |
+| 3 | Attach media | A teaser is the store cover; images are screenshots |
+| 4 | Upload a build version | Submission is refused without one |
+| 5 | Submit for review | `DRAFT` → `SUBMITTED` |
+| 6 | Appeal a rejection | With a note; reopens the review |
+| 7 | Accept or reject a suggested price | The developer decides the final price |
+| 8 | Publish | `PRICED` → `PUBLISHED` |
+| 9 | Open pre-orders | Buyable before release |
+| 10 | Release a pre-ordered game | Entitlements are granted, holds captured |
+| 11 | Withdraw from sale | Owners keep what they bought |
+| 12 | Relist | |
+| 13 | Ship a patch | A new version on a published game — no return to review |
+| 14 | Approve or reject a festival discount | Requirement 1.9's second half |
+| 15 | List own games | Any state |
+
+### Support
+
+| # | Use case | Notes |
+|---|---|---|
+| 16 | Read the review queue | Everything waiting |
+| 17 | Start a review | `SUBMITTED` → `IN_REVIEW` |
+| 18 | Approve a submission | |
+| 19 | Reject a submission | A note is mandatory |
+| 20 | Suggest a price | A suggestion, not a decision |
+| 21 | Propose a festival discount | The developer decides |
+
+### Anyone
+
+| # | Use case | Notes |
+|---|---|---|
+| 22 | Browse published games | Public — search, genre filter, sorting |
+| 23 | Read one published game | Public; 404 for anything not on sale, so an id cannot be probed |
+| 24 | Read own library | Owned entitlements |
+| 25 | Check an entitlement | Used by Review — answers `ever_owned` as well as `active` |
+
+### Internal, over Kafka
+
+| # | Use case | Caller |
+|---|---|---|
+| 26 | Grant ownership | order-service, on a completed purchase |
+| 27 | Revoke ownership | order-service, on a refund or an instalment default |
+
+## How it talks to the rest of the platform
+
+```mermaid
+graph LR
+    gw["api-gateway"] -->|"REST /catalog/*"| c["catalog-service"]
+    ord["order-service"] -->|"REST: saleability<br/>(price, publishable, owned?)"| c
+    rev["review-service"] -->|"REST: entitlement<br/>(ever owned?)"| c
+    comm["community-service"] -->|"REST: is it published?"| c
+
+    ord -->|"catalog-commands:<br/>GrantOwnership,<br/>RevokeOwnership"| cc(("catalog-commands"))
+    cc --> c
+
+    c -->|"game-events:<br/>GamePublished, GameSubmitted,<br/>OwnershipGranted/Revoked,<br/>PriceChanged, GameWithdrawn"| ge(("game-events"))
+    ge --> notif["notification-service"]
+    ge --> reco["recommendation-service"]
+    ge --> fest["festival-service"]
+    ge --> auth["auth-profile-service"]
+    ge --> rev
+    ge --> comm
+
+    classDef s fill:#2d7dd2,stroke:#1a5a9e,color:#fff
+    classDef t fill:#f5a623,stroke:#c4841c,color:#000
+    class gw,c,ord,rev,comm,notif,reco,fest,auth s
+    class cc,ge t
+```
+
+| Direction | Peer | Why |
+|---|---|---|
+| Called by | order-service | One synchronous question — may this game be sold to this person, and for how much — answered from current state, because an eventually-consistent copy would sell at yesterday's price |
+| Called by | review-service | Whether a user has *ever* owned a game, so a refunded buyer can still review it |
+| Called by | community-service | Posting about an unpublished game is refused |
+| Consumes | `catalog-commands` | Ownership grants and revocations from the purchase saga |
+| Publishes | `game-events` | Six services build read-models from it — libraries, profiles, notifications, recommendations, festivals |
+
+## Infrastructure
+
+| Concern | Choice |
+|---|---|
+| Language | Python 3.13, FastAPI |
+| Storage | PostgreSQL — `arcadia_catalog`, SQLAlchemy 2 async + Alembic |
+| Messaging | Kafka, transactional outbox |
+| Cache | Redis |
+| Port | 8082 |
+| Deployment | 1 replica, HPA to 4 at 70% CPU |
+
 ## The decisions worth explaining
 
 ### The state machine, and one deviation from the diagram
 
-```
-DRAFT ──► SUBMITTED ──► IN_REVIEW ──► APPROVED ──► PRICED ──► PUBLISHED
-                            │
-                            └──────► REJECTED ──► APPEALED ──┐
-                                                             │
-                                        back to IN_REVIEW ◄──┘
+```mermaid
+stateDiagram-v2
+    [*] --> DRAFT: developer registers
+    DRAFT --> SUBMITTED: submit<br/>(needs a build)
+    SUBMITTED --> IN_REVIEW: Support starts review
+    IN_REVIEW --> APPROVED: approve
+    IN_REVIEW --> REJECTED: reject<br/>(note required)
+    REJECTED --> APPEALED: developer appeals
+    APPEALED --> IN_REVIEW: Support reopens
+    APPROVED --> PRICED: price accepted
+    PRICED --> PUBLISHED: publish
+    PRICED --> PREORDER: open pre-orders
+    PREORDER --> PUBLISHED: release
+    PUBLISHED --> WITHDRAWN: withdraw
+    WITHDRAWN --> PUBLISHED: relist
+    PUBLISHED --> [*]
+
+    note right of PUBLISHED
+        A patch does not
+        return to review
+    end note
+    note right of WITHDRAWN
+        Existing owners
+        keep their entitlement
+    end note
 ```
 
 §6.4 of the architecture document already gave **publishing to Support**. The flow is:
